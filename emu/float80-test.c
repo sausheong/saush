@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <math.h>
+#include <float.h>
 #include <fenv.h>
 #include "float80.h"
 
@@ -259,6 +260,20 @@ uint64_t fnmulh(uint64_t a, uint64_t b) {
 }
 
 int main(void) {
+    // Only hosts with x87 extended precision can act as a bitwise oracle.
+#if LDBL_MANT_DIG != 64 || LDBL_MAX_EXP != 16384
+    float80 one = f80_from_int(1);
+    float80 epsilon = f80_scale(one, -63);
+    float80 sum = f80_add(one, epsilon);
+    assertf(one.signExp == 0x3fff && one.signif == UINT64_C(0x8000000000000000),
+            "representation of one");
+    assertf(sum.signExp == 0x3fff && sum.signif == UINT64_C(0x8000000000000001),
+            "addition retains the least significant extended precision bit");
+    assertf(f80_eq(f80_sub(sum, one), epsilon), "extended precision subtraction");
+    assertf(f80_to_double(f80_mul(f80_from_double(-1.5), f80_from_int(3))) == -4.5,
+            "signed multiplication and conversion");
+    assertf(f80_isinf(f80_div(one, f80_from_int(0))), "division by zero");
+#else
     for (int rounding_mode = 0; rounding_mode < 4; rounding_mode++) {
         f80_rounding_mode = rounding_mode;
         switch (rounding_mode) {
@@ -267,7 +282,6 @@ int main(void) {
             case round_up: fesetround(FE_UPWARD); break;
             case round_chop: fesetround(FE_TOWARDZERO); break;
         }
-        fesetround(rounding_mode);
 
         test_int_convert();
         test_double_convert();
@@ -275,6 +289,7 @@ int main(void) {
         test_math();
         test_compare();
     }
+#endif
     printf("%d/%d passed (%.0f%%)", tests_passed, tests_total, (double) tests_passed / tests_total * 100);
     return tests_passed == tests_total ? 0 : 1;
 }

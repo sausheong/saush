@@ -1,3 +1,13 @@
+// Answer a terminal background query using the active Saush palette.
+const setBackground = hterm.VT.OSC['11'];
+hterm.VT.OSC['11'] = function(state) {
+    if (state.args[0] !== '?')
+        return setBackground.call(this, state);
+    const color = lib.colors.rgbToX11(this.terminal.getBackgroundColor());
+    if (color)
+        this.terminal.io.sendString('\x1b]11;' + color + '\x1b\\');
+};
+
 hterm.defaultStorage = new lib.Storage.Memory();
 window.onload = async function() {
     await lib.init();
@@ -59,12 +69,17 @@ term.reset();
 
 let oldProps = {};
 function syncProp(name, value) {
-    if (oldProps[name] !== value)
+    if (oldProps[name] !== value) {
+        oldProps[name] = value;
         native.propUpdate(name, value);
+    }
 }
 let decoder = new TextDecoder();
+const applicationMouseScrolling = () => term.screen_ === term.alternateScreen_ &&
+    term.vt.mouseReport !== term.vt.MOUSE_REPORT_DISABLED;
 exports.write = (data) => {
     term.io.writeUTF16(decoder.decode(lib.codec.stringToCodeUnitArray(data)));
+    syncProp('applicationMouseScrolling', applicationMouseScrolling());
     syncProp('applicationCursor', term.keyboard.applicationCursor);
 };
 term.io.sendString = term.io.onVTKeyStroke = (data) => {
@@ -104,7 +119,36 @@ term.scrollPort_.screen_.addEventListener('focus', (e) => native.syncFocus());
 
 // scrolling
 // Disable hterm builtin touch scrolling
+let wheelTouch = null;
 term.scrollPort_.onTouch = (e) => {
+    const screen = term.scrollPort_.screen_;
+    const touch = e.touches.length === 1 && e.touches[0];
+    if (!touch || !applicationMouseScrolling() || !screen.ownerDocument.getSelection().isCollapsed) {
+        wheelTouch = null;
+    } else if (e.type === 'touchstart') {
+        wheelTouch = {id: touch.identifier, y: touch.clientY};
+    } else if (e.type === 'touchmove' && wheelTouch && wheelTouch.id === touch.identifier) {
+        const cell = term.scrollPort_.characterSize;
+        const step = Math.max(12, 3 * cell.height);
+        const distance = wheelTouch.y - touch.clientY;
+        const ticks = Math.trunc(distance / step);
+        if (ticks) {
+            const rect = screen.getBoundingClientRect();
+            const col = Math.floor((touch.clientX - rect.left) / cell.width) + 1;
+            const row = Math.floor((touch.clientY - rect.top) / cell.height) + 1;
+            for (let i = 0; i < Math.min(Math.abs(ticks), 12); i++) {
+                term.vt.onTerminalMouse_({
+                    type: 'wheel', deltaY: Math.sign(ticks),
+                    terminalColumn: Math.max(1, Math.min(term.screenSize.width, col)),
+                    terminalRow: Math.max(1, Math.min(term.screenSize.height, row)),
+                    preventDefault() {},
+                });
+            }
+            wheelTouch.y = touch.clientY + distance % step;
+            e.preventDefault();
+            return;
+        }
+    }
     // Convince hterm that we called preventDefault() and that it shouldn't do more handling, but don't actually call it because that would break text selection
     Object.defineProperty(e, 'defaultPrevented', {value: true});
 };

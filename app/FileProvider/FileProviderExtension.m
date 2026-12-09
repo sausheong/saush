@@ -451,7 +451,7 @@
 void die(const char *msg, ...) {
     va_list args;
     va_start(args, msg);
-    [NSException raise:@"ish die" format:[NSString stringWithUTF8String:msg] arguments:args];
+    [NSException raise:@"Saush file provider failure" format:[NSString stringWithUTF8String:msg] arguments:args];
     abort();
     va_end(args);
 }

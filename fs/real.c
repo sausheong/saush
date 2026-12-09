@@ -510,6 +510,43 @@ const struct fs_ops realfs = {
     .mkdir = realfs_mkdir,
 };
 
+// App Store delivery can change host mode bits on bundle resources. Only
+// these emulated programs on the private Hand mount are guest executables.
+static bool hand_program(const char *path) {
+    return strcmp(path, "/hand") == 0 || strcmp(path, "/hand-linux-386") == 0 || strcmp(path, "/saush-sftp") == 0;
+}
+
+static struct fd *hand_open(struct mount *mount, const char *path, int flags, int mode) {
+    if (flags & (O_RDWR_ | O_WRONLY_ | O_CREAT_ | O_TRUNC_))
+        return ERR_PTR(_EROFS);
+    struct fd *fd = realfs_open(mount, path, flags, mode);
+    if (!IS_ERR(fd) && hand_program(path))
+        fd->stat.mode = 0111;
+    return fd;
+}
+
+static int hand_stat(struct mount *mount, const char *path, struct statbuf *stat) {
+    int err = realfs_stat(mount, path, stat);
+    if (!err && S_ISREG(stat->mode) && hand_program(path))
+        stat->mode |= 0111;
+    return err;
+}
+
+static int hand_fstat(struct fd *fd, struct statbuf *stat) {
+    int err = realfs_fstat(fd, stat);
+    if (!err && S_ISREG(stat->mode))
+        stat->mode |= fd->stat.mode & 0111;
+    return err;
+}
+
+const struct fs_ops hand_bundle_fs = {
+    .name = "hand-bundle", .magic = 0x7265616c,
+    .mount = realfs_mount, .statfs = realfs_statfs,
+    .open = hand_open, .close = realfs_close,
+    .stat = hand_stat, .fstat = hand_fstat,
+    .readlink = realfs_readlink, .getpath = realfs_getpath,
+};
+
 const struct fd_ops realfs_fdops = {
     .read = realfs_read,
     .write = realfs_write,

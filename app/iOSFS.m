@@ -13,6 +13,9 @@
 #include "kernel/fs.h"
 #include "kernel/errno.h"
 #include "fs/path.h"
+#include "fs/proc/ish.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include "fs/real.h"
 
 const NSFileCoordinatorWritingOptions NSFileCoordinatorWritingForCreating = NSFileCoordinatorWritingForMerging;
@@ -20,6 +23,7 @@ const NSFileCoordinatorWritingOptions NSFileCoordinatorWritingForCreating = NSFi
 @interface DirectoryPicker : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
 
 @property NSArray<NSURL *> *urls;
+@property BOOL pickFile;
 @property lock_t lock;
 @property cond_t cond;
 
@@ -56,7 +60,11 @@ const NSFileCoordinatorWritingOptions NSFileCoordinatorWritingForCreating = NSFi
         return _ENODEV;
 
     dispatch_async(dispatch_get_main_queue(), ^(void) {
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[ @"public.folder" ] inMode:UIDocumentPickerModeOpen];
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[self.pickFile ? @"public.data" : @"public.folder"] inMode:self.pickFile ? UIDocumentPickerModeImport : UIDocumentPickerModeOpen];
+        if (!terminalViewController.view.window || terminalViewController.presentedViewController) {
+            [self documentPickerWasCancelled:picker];
+            return;
+        }
         picker.delegate = self;
         if (@available(iOS 13, *)) {
         } else {
@@ -93,6 +101,95 @@ const NSFileCoordinatorWritingOptions NSFileCoordinatorWritingForCreating = NSFi
 
 @end
 
+// Stream between the guest filesystem and a private iOS file on the guest thread.
+static int copyTransferFile(struct fd *guest, int host, bool importing) {
+    char buf[16384];
+    for (;;) {
+        ssize_t n = importing ? read(host, buf, sizeof(buf)) : guest->ops->read(guest, buf, sizeof(buf));
+        if (n <= 0)
+            return n < 0 && importing ? errno_map() : (int)n;
+        for (ssize_t off = 0; off < n;) {
+            ssize_t count = importing ? guest->ops->write(guest, buf + off, n - off) : write(host, buf + off, n - off);
+            if (count <= 0)
+                return count == 0 ? _EIO : importing ? (int)count : errno_map();
+            off += count;
+        }
+    }
+}
+
+static int importTransferFile(NSString *directory) {
+    DirectoryPicker *picker = [DirectoryPicker new];
+    picker.pickFile = YES;
+    NSURL *url = nil;
+    int err = [picker askForURL:&url];
+    if (err < 0)
+        return err;
+    NSString *name = url.lastPathComponent;
+    NSString *dst = [directory stringByAppendingPathComponent:name];
+    int host = open(url.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (host < 0)
+        return errno_map();
+    struct stat st;
+    if (fstat(host, &st) || !S_ISREG(st.st_mode)) {
+        close(host);
+        return _EINVAL;
+    }
+    struct fd *guest = generic_open(dst.fileSystemRepresentation, O_WRONLY_|O_CREAT_|O_EXCL_, 0600);
+    if (IS_ERR(guest)) {
+        err = PTR_ERR(guest);
+    } else {
+        err = copyTransferFile(guest, host, true);
+        int closeError = fd_close(guest);
+        if (!err) err = closeError;
+        if (err < 0) generic_unlinkat(AT_PWD, dst.fileSystemRepresentation);
+    }
+    close(host);
+    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+    return err;
+}
+
+static int transferFile(bool pick, const char *path) {
+    NSString *guestPath = [NSString stringWithUTF8String:path];
+    if (!guestPath.isAbsolutePath)
+        return _EINVAL;
+    if (pick)
+        return importTransferFile(guestPath);
+    struct fd *guest = generic_open(path, O_RDONLY_|O_NONBLOCK_, 0);
+    if (IS_ERR(guest))
+        return PTR_ERR(guest);
+    if (guest->type != S_IFREG || !guest->ops->read) {
+        fd_close(guest);
+        return _EINVAL;
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *dir = [fm.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    NSURL *file = [dir URLByAppendingPathComponent:guestPath.lastPathComponent];
+    if (![fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil]) {
+        fd_close(guest);
+        return _EIO;
+    }
+    int host = open(file.fileSystemRepresentation, O_WRONLY|O_CREAT|O_EXCL, 0600);
+    __block int err = host < 0 ? errno_map() : copyTransferFile(guest, host, false);
+    if (host >= 0 && close(host) && !err) err = errno_map();
+    fd_close(guest);
+    if (!err) dispatch_sync(dispatch_get_main_queue(), ^{
+        UIViewController *vc = currentTerminalViewController;
+        if (!vc.view.window || vc.presentedViewController) {
+            err = _EBUSY;
+            return;
+        }
+        UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+        sheet.popoverPresentationController.sourceView = vc.view;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(vc.view.bounds), CGRectGetMidY(vc.view.bounds), 1, 1);
+        sheet.completionWithItemsHandler = ^(UIActivityType activity, BOOL completed, NSArray *items, NSError *error) {
+            [fm removeItemAtURL:dir error:nil];
+        };
+        [vc presentViewController:sheet animated:YES completion:nil];
+    });
+    if (err) [fm removeItemAtURL:dir error:nil];
+    return err;
+}
+
 static NSURL *url_for_mount(struct mount *mount) {
     return (__bridge NSURL *) mount->data;
 }
@@ -106,6 +203,7 @@ static void sync_bookmarks(void) {
     [NSUserDefaults.standardUserDefaults setObject:ios_mount_bookmarks forKey:kMountBookmarks];
 }
 void iosfs_init(void) {
+    transfer_ios_file = transferFile;
     ios_mount_bookmarks = [NSUserDefaults.standardUserDefaults dictionaryForKey:kMountBookmarks].mutableCopy;
     if (ios_mount_bookmarks == nil)
         ios_mount_bookmarks = [NSMutableDictionary new];

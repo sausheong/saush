@@ -1,0 +1,36 @@
+#!/bin/bash
+set -eu
+usage() {
+    echo 'saush-sftp put HOST [REMOTE-DIRECTORY]   Pick a file to upload'
+    echo 'saush-sftp get HOST REMOTE-FILE          Download and open the iOS share sheet'
+    echo 'sftp HOST                                Interactive transfer from Alpine'
+}
+case ${1:-} in
+    -h|--help) usage; exit 0 ;;
+    put) [[ $# == 2 || $# == 3 ]] || { usage >&2; exit 2; } ;;
+    get) [[ $# == 3 ]] || { usage >&2; exit 2; } ;;
+    *) usage >&2; exit 2 ;;
+esac
+mode=$1
+host=$2
+[[ -n $host && $host != -* && $host != *[[:space:]]* && $host != */* ]] || { echo 'Use an SSH host alias or user@host.' >&2; exit 2; }
+stage=$(mktemp -d /tmp/saush-transfer.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+if [[ $mode == put ]]; then
+    printf '%s' "$stage" >/proc/ish/pick-file
+    shopt -s dotglob nullglob
+    files=("$stage"/*)
+    [[ ${#files[@]} == 1 && -f ${files[0]} ]]
+    # Modern OpenSSH scp -s uses SFTP, including normal SSH config and host checks.
+    scp -s -- "${files[0]}" "$host:${3:-.}/"
+else
+    remote=$3
+    name=${remote##*/}
+    [[ -n $name && $name != . && $name != .. ]] || { echo 'Supply a remote file path.' >&2; exit 2; }
+    scp -s -- "$host:$remote" "$stage/$name"
+    printf '%s' "$stage/$name" >/proc/ish/share-file || {
+        echo "Could not open the share sheet. Download saved at $stage/$name" >&2
+        trap - EXIT
+        exit 1
+    }
+fi

@@ -13,6 +13,10 @@ struct inode_data {
     struct mount *mount;
     struct list chain;
 
+    unsigned flock_readers;
+    bool flock_writer;
+    cond_t flock_changed;
+
     struct list posix_locks;
     cond_t posix_unlock;
 
@@ -68,6 +72,7 @@ struct flock32_ {
     pid_t_ pid;
 } __attribute__((packed));
 
+int guest_flock(struct fd *fd, int operation);
 int fcntl_getlk(struct fd *fd, struct flock_ *flock);
 // cmd should be either F_SETLK or F_SETLKW
 int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block);

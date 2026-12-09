@@ -8,7 +8,7 @@ VERBOSE=false
 YES_MODE=false
 TEST_PATTERN=""
 SUMMARY_LOG=./e2e_out/summary.txt
-ALPINE_IMAGE="http://dl-cdn.alpinelinux.org/alpine/v3.11/releases/x86/alpine-minirootfs-3.11.2-x86.tar.gz"
+ALPINE_IMAGE="https://dl-cdn.alpinelinux.org/alpine/v3.11/releases/x86/alpine-minirootfs-3.11.2-x86.tar.gz"
 rm -f "$SUMMARY_LOG"
 
 while getopts "hvyf:e:" OPTION; do
@@ -48,7 +48,10 @@ while getopts "hvyf:e:" OPTION; do
     esac
 done
 
-ISH="./build/ish -f $FS"
+BUILD_DIR=${ISH_BUILD_DIR:-./build}
+ish() {
+    "$BUILD_DIR/ish" -f "$FS" "$@"
+}
 
 if [ ! -d "$FS" ]; then
     if [ "$YES_MODE" = "true" ]; then
@@ -66,12 +69,18 @@ if [ ! -d "$FS" ]; then
             echo
             echo "### Setting up test file system..."
             echo "###### Downloading Alpine"
-            wget "$ALPINE_IMAGE" -O e2e_out/alpine.tar.gz
+            curl -fL "$ALPINE_IMAGE" -o e2e_out/alpine.tar.gz || exit 1
             echo "###### Unpacking Alpine"
-            ./build/tools/fakefsify e2e_out/alpine.tar.gz "$FS"
+            final_fs=$FS
+            staging_dir=$(mktemp -d "${FS}.XXXXXX") || exit 1
+            trap 'rm -rf "$staging_dir"' EXIT
+            FS=$staging_dir/root
+            "$BUILD_DIR/tools/fakefsify" e2e_out/alpine.tar.gz "$FS" || exit 1
             echo "###### Configuring iSH and installing base libraries"
-            grep -E "^nameserver" /etc/resolv.conf | head -1 | $ISH /bin/sed -n "w /etc/resolv.conf"
-            $ISH /bin/sh -c "apk update && apk add build-base python2 python3"
+            grep -E "^nameserver" /etc/resolv.conf | head -1 | ish /bin/sed -n "w /etc/resolv.conf" || exit 1
+            ish /bin/sh -c "apk update && apk add build-base python2 python3" || exit 1
+            mv "$FS" "$final_fs" || exit 1
+            FS=$final_fs
             ;;
         No) exit 1;;
     esac
@@ -81,24 +90,24 @@ NUM_TOTAL=0
 NUM_FAILS=0
 
 test_setup() {
-    $ISH /bin/rm -rf /tmp/e2e/$1
-    $ISH /bin/mkdir -p /tmp/e2e/$1
+    ish /bin/rm -rf /tmp/e2e/$1
+    ish /bin/mkdir -p /tmp/e2e/$1
     rm -rf ./e2e_out/$1
     mkdir -p ./e2e_out/$1
-    tar -cf - -C tests/e2e $1 | $ISH /bin/tar xf - -C /tmp/e2e
+    tar -cf - -C tests/e2e $1 | ish /bin/tar xf - -C /tmp/e2e
 }
 
 test_teardown() {
     # Yes, this can overwrite actual.txt. This is a feature I guess. /shrug
-    $ISH /bin/tar -cf - -C /tmp/e2e $1 | tar -xf - -C ./e2e_out
+    ish /bin/tar -cf - -C /tmp/e2e $1 | tar -xf - -C ./e2e_out
 }
 
 run_test() {
     ACTUAL_LOG="e2e_out/$1/actual.txt"
     if [ "$VERBOSE" = "true" ]; then
-        $ISH /usr/bin/env sh -c "source /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" | tee "$ACTUAL_LOG"
+        ish /usr/bin/env sh -c "source /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" | tee "$ACTUAL_LOG"
     else
-        $ISH /usr/bin/env sh -c "source /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" > "$ACTUAL_LOG"
+        ish /usr/bin/env sh -c "source /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" > "$ACTUAL_LOG"
     fi
 }
 

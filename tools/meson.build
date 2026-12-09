@@ -22,18 +22,18 @@ if get_option('kernel') == 'ish'
 endif
 
 libarchive = dependency('libarchive', required: false)
-if not libarchive.found()
-    # homebrew
-    libarchive_lib = cc.find_library('archive', dirs: ['/usr/local/opt/libarchive/lib'], required: false)
-    if libarchive_lib.found()
-        libarchive = declare_dependency(dependencies: [libarchive_lib], include_directories: include_directories(['/usr/local/opt/libarchive/include']))
-    else
-        # Apple Silicon Homebrew
-        libarchive_lib = cc.find_library('archive', dirs: ['/opt/homebrew/opt/libarchive/lib'], required: false)
-        if libarchive_lib.found()
-            libarchive = declare_dependency(dependencies: [libarchive_lib], include_directories: include_directories(['/opt/homebrew/opt/libarchive/include']))
+if not libarchive.found() and host_machine.system() == 'darwin'
+    fs = import('fs')
+    foreach prefix : ['/opt/homebrew/opt/libarchive', '/usr/local/opt/libarchive']
+        if fs.is_file(prefix / 'include/archive.h')
+            libarchive_lib = cc.find_library('archive', dirs: [prefix / 'lib'], required: false)
+            if libarchive_lib.found()
+                libarchive = declare_dependency(dependencies: libarchive_lib,
+                    include_directories: include_directories(prefix / 'include'))
+                break
+            endif
         endif
-    endif
+    endforeach
 endif
 
 if libarchive.found()

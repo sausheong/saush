@@ -5,6 +5,7 @@
 
 extern const struct fd_ops realfs_fdops;
 extern const struct fs_ops realfs;
+extern const struct fs_ops hand_bundle_fs;
 
 struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode);
 

@@ -38,6 +38,7 @@ typedef struct linux_tty *tty_t;
 @property DelayedUITask *scrollToBottomTask;
 
 @property BOOL applicationCursor;
+@property BOOL applicationMouseScrolling;
 
 @property NSNumber *terminalsKey;
 @property NSUUID *uuid;

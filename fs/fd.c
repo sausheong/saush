@@ -33,6 +33,8 @@ struct fd *fd_retain(struct fd *fd) {
 int fd_close(struct fd *fd) {
     int err = 0;
     if (--fd->refcount == 0) {
+        if (fd->flock_mode)
+            guest_flock(fd, LOCK_UN_);
         poll_cleanup_fd(fd);
         if (fd->ops->close)
             err = fd->ops->close(fd);

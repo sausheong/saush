@@ -13,6 +13,7 @@
 #import "AppDelegate.h"
 #import "AppGroup.h"
 #import "CurrentRoot.h"
+#import "HandSettings.h"
 #import "ExceptionExfiltrator.h"
 #import "iOSFS.h"
 #import "SceneDelegate.h"
@@ -28,6 +29,8 @@
 #include "fs/dyndev.h"
 #include "fs/devices.h"
 #include "fs/path.h"
+#include "fs/real.h"
+#include "fs/inode.h"
 
 #if ISH_LINUX
 #import "LinuxInterop.h"
@@ -41,6 +44,33 @@
 @end
 
 #if !ISH_LINUX
+static int mount_bundled_hand(void) {
+    NSURL *resources = [NSBundle.mainBundle URLForResource:@"Hand" withExtension:nil];
+    if (resources == nil)
+        return _ENOENT;
+
+    const char *point = "/opt/saush-hand";
+    int err = generic_mkdirat(AT_PWD, "/opt", 0755);
+    if (err < 0 && err != _EEXIST)
+        return err;
+    err = generic_mkdirat(AT_PWD, point, 0755);
+    if (err < 0 && err != _EEXIST)
+        return err;
+    err = do_mount(&hand_bundle_fs, resources.fileSystemRepresentation, point, "", MS_READONLY_);
+    if (err < 0)
+        return err;
+
+    // Preserve any command the owner of an imported filesystem already installed.
+    err = generic_symlinkat("/opt/saush-hand/hand", AT_PWD, "/usr/bin/hand");
+    if (err < 0 && err != _EEXIST)
+        return err;
+    err = generic_symlinkat("/opt/saush-hand/saush-sftp", AT_PWD, "/usr/bin/saush-sftp");
+    if (err < 0 && err != _EEXIST)
+        return err;
+    err = generic_symlinkat("/opt/saush-hand/install-tools.sh", AT_PWD, "/etc/profile.d/saush-tools.sh");
+    return err == _EEXIST || err == _ENOENT ? 0 : err;
+}
+
 static void ios_handle_exit(struct task *task, int code) {
     // we are interested in init and in children of init
     // this is called with pids_lock as an implementation side effect, please do not cite as an example of good API design
@@ -75,7 +105,11 @@ static NSString *const kSkipStartupMessage = @"Skip Startup Message";
 #if !ISH_LINUX
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
 
-    int err = mount_root(&fakefs, [root URLByAppendingPathComponent:@"data"].fileSystemRepresentation);
+    // Guest advisory locks must survive iOS suspension without locking app-group files.
+    static struct fs_ops guestRootFS;
+    guestRootFS = fakefs;
+    guestRootFS.flock = guest_flock;
+    int err = mount_root(&guestRootFS, [root URLByAppendingPathComponent:@"data"].fileSystemRepresentation);
     if (err < 0)
         return err;
 
@@ -88,6 +122,10 @@ static NSString *const kSkipStartupMessage = @"Skip Startup Message";
         return err;
 
     FsInitialize();
+    RegisterHandSettings();
+    err = mount_bundled_hand();
+    if (err < 0)
+        NSLog(@"Could not expose bundled Hand in the guest filesystem: %d", err);
 
     create_some_device_nodes();
     
@@ -206,8 +244,8 @@ void SyncHostname(void) {
     if ([NSUserDefaults.standardUserDefaults integerForKey:kSkipStartupMessage] >= 1)
         return;
     if (!FsIsManaged()) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Install iSH’s built-in APK?"
-                                                                       message:@"iSH now includes the APK package manager, but it must be manually activated."
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Install Saush’s built-in APK?"
+                                                                       message:@"Saush now includes the APK package manager, but it must be manually activated."
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Show me how"
                                                   style:UIAlertActionStyleDefault
@@ -257,7 +295,7 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
         [UIView setAnimationsEnabled:NO];
 
 #if !ISH_LINUX
-    NSString *ishVersion = [NSString stringWithFormat:@"iSH %@ (%@)",
+    NSString *ishVersion = [NSString stringWithFormat:@"Saush %@ (%@)",
                          [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                          [NSBundle.mainBundle objectForInfoDictionaryKey:(NSString *) kCFBundleVersionKey]];
     extern const char *proc_ish_version;

@@ -168,7 +168,12 @@
                 lsl w8, w8, 1
                 lsr w9, \reg, w9
             .endif
-            orr _tmp, w8, w9
+            orr w8, w8, w9
+            # OF records the change in sign for a one-bit double shift.
+            eor w9, _tmp, w8
+            lsr w9, w9, 31
+            strb w9, [_cpu, CPU_of]
+            mov _tmp, w8
             strb w10, [_cpu, CPU_cf]
             setf_zsp
         1:

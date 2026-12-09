@@ -14,6 +14,7 @@
 struct fd {
     atomic_uint refcount;
     unsigned flags;
+    int flock_mode; // Protected by inode->lock, shared across dup and fork.
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
     struct list poll_fds;

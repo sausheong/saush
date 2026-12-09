@@ -87,6 +87,10 @@ struct rowcol {
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
+    if (object == _terminal && [keyPath isEqualToString:@"applicationMouseScrolling"]) {
+        self.scrollbarView.panGestureRecognizer.enabled = !_terminal.applicationMouseScrolling;
+        return;
+    }
     if (object == _terminal) {
         if (_terminal.loaded) {
             [self installTerminalView];
@@ -99,11 +103,14 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
+        [_terminal removeObserver:self forKeyPath:@"applicationMouseScrolling"];
         [_terminal removeObserver:self forKeyPath:@"loaded"];
         [self uninstallTerminalView];
     }
 
     _terminal = terminal;
+    self.scrollbarView.panGestureRecognizer.enabled = YES;
+    [_terminal addObserver:self forKeyPath:@"applicationMouseScrolling" options:NSKeyValueObservingOptionInitial context:nil];
     [_terminal addObserver:self forKeyPath:@"loaded" options:NSKeyValueObservingOptionInitial context:nil];
     if (_terminal.loaded)
         [self installTerminalView];

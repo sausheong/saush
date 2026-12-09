@@ -31,6 +31,9 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t ino) {
         mount_retain(mount);
         inode->mount = mount;
         inode->socket_id = 0;
+        inode->flock_readers = 0;
+        inode->flock_writer = false;
+        cond_init(&inode->flock_changed);
         cond_init(&inode->posix_unlock);
         list_init(&inode->posix_locks);
         list_init(&inode->chain);
@@ -73,6 +76,7 @@ void inode_release(struct inode_data *inode) {
             inode->mount->fs->inode_orphaned(inode->mount, inode->number);
         unlock(&inodes_lock);
         mount_release(inode->mount);
+        cond_destroy(&inode->flock_changed);
         free(inode);
     } else {
         unlock(&inode->lock);

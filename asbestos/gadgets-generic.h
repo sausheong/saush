@@ -19,6 +19,7 @@
 #else
     .pushsection .data.rel.ro
 #endif
+    .p2align 3
 .endm
 .macro .pushsection_bullshit
 #if __APPLE__

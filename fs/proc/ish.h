@@ -13,3 +13,6 @@ extern bool (*get_user_default)(const char *name, char **buffer, size_t *size);
 extern bool (*set_user_default)(const char *name, char *buffer, size_t size);
 extern bool (*remove_user_default)(const char *name);
 extern char *(*get_documents_directory)(void);
+
+extern int (*get_hand_settings)(char **buffer, size_t *size);
+extern int (*transfer_ios_file)(bool pick, const char *path);

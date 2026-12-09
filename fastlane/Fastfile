@@ -13,13 +13,13 @@ lane :build do |options|
         path: "iSH.xcodeproj",
         targets: "iSH",
         use_automatic_signing: false,
-        profile_uuid: ENV["sigh_app.ish.iSH_development"],
+        profile_uuid: ENV["sigh_com.sausheong.saush_development"],
       )
       update_code_signing_settings(
         path: "iSH.xcodeproj",
         targets: "iSHFileProvider",
         use_automatic_signing: false,
-        profile_uuid: ENV["sigh_app.ish.iSH.FileProvider_development"],
+        profile_uuid: ENV["sigh_com.sausheong.saush.FileProvider_development"],
       )
     end
 
@@ -30,7 +30,7 @@ lane :build do |options|
       scheme: "iSH",
       xcconfig: config,
       xcargs: "DEVELOPMENT_TEAM=#{CredentialsManager::AppfileConfig.try_fetch_value(:team_id)}",
-      output_name: options[:output],
+      output_name: options[:output] || "Saush",
     )
 end
 
@@ -61,7 +61,7 @@ lane :upload_build do
     build
     puts testflight_changelog
     upload_to_testflight(
-        ipa: "iSH.ipa",
+        ipa: "Saush.ipa",
         changelog: testflight_changelog,
         wait_processing_interval: 300, # the processing is expected to take a total of 5 hours, so don't logspam too much
         distribute_external: true,
@@ -72,13 +72,13 @@ lane :upload_build do
     sh "git pull --no-rebase"
     push_to_git_remote
     set_github_release(
-        repository_name: "ish-app/ish",
+        repository_name: "sausheong/saush",
         tag_name: tag,
         commitish: nil, # the tag better exist
         name: "Build #{build_number}",
         description: changelog,
         is_prerelease: true,
-        upload_assets: ["iSH.ipa", "iSH.app.dSYM.zip"],
+        upload_assets: ["Saush.ipa", "Saush.app.dSYM.zip"],
         api_token: ENV["GH_TOKEN"],
     )
 end

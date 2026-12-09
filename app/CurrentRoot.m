@@ -46,6 +46,19 @@ static int remove_directory(const char *path) {
 #endif
 
 void FsInitialize(void) {
+    // Update the stock login greeting while preserving the rest of the MOTD.
+    char motd[4096];
+    const char alpineGreeting[] = "Welcome to Alpine!\n";
+    const char saushGreeting[] = "Welcome to Saush!\n";
+    ssize_t length = read_file("/etc/motd", motd, sizeof(motd));
+    if (length >= (ssize_t) (sizeof(alpineGreeting) - 1) && length < (ssize_t) sizeof(motd) &&
+            memcmp(motd, alpineGreeting, sizeof(alpineGreeting) - 1) == 0) {
+        size_t tailLength = length - (sizeof(alpineGreeting) - 1);
+        memmove(motd + sizeof(saushGreeting) - 1, motd + sizeof(alpineGreeting) - 1, tailLength);
+        memcpy(motd, saushGreeting, sizeof(saushGreeting) - 1);
+        write_file("/etc/motd", motd, sizeof(saushGreeting) - 1 + tailLength);
+    }
+
     // /ish/version is the last ish version that opened this root. Used to migrate the filesystem.
     char buf[1000];
     ssize_t n = read_file("/ish/version", buf, sizeof(buf));
@@ -88,8 +101,8 @@ bool FsNeedsRepositoryUpdate(void) {
 void FsUpdateOnlyRepositoriesFile(void) {
     NSURL *repositories = [NSBundle.mainBundle URLForResource:@"repositories" withExtension:@"txt"];
     if (repositories != nil) {
-        NSMutableData *repositoriesData = [@"# This file contains pinned repositories managed by iSH. If the /ish directory\n"
-                                           @"# exists, iSH uses the metadata stored in it to keep this file up to date (by\n"
+        NSMutableData *repositoriesData = [@"# This file contains pinned repositories managed by Saush. If the /ish directory\n"
+                                           @"# exists, Saush uses the metadata stored in it to keep this file up to date (by\n"
                                            @"# overwriting the contents on boot.)\n" dataUsingEncoding:NSUTF8StringEncoding].mutableCopy;
         [repositoriesData appendData:[NSData dataWithContentsOfURL:repositories]];
         write_file("/etc/apk/repositories", repositoriesData.bytes, repositoriesData.length);

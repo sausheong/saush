@@ -18,38 +18,38 @@ char *(*get_documents_directory)(void);
 
 static int proc_ish_show_colors(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     proc_printf(buf,
-                "\x1B[30m" "iSH" "\x1B[39m "
-                "\x1B[31m" "iSH" "\x1B[39m "
-                "\x1B[32m" "iSH" "\x1B[39m "
-                "\x1B[33m" "iSH" "\x1B[39m "
-                "\x1B[34m" "iSH" "\x1B[39m "
-                "\x1B[35m" "iSH" "\x1B[39m "
-                "\x1B[36m" "iSH" "\x1B[39m "
-                "\x1B[37m" "iSH" "\x1B[39m" "\n\x1B[7m"
-                "\x1B[40m" "iSH" "\x1B[39m "
-                "\x1B[41m" "iSH" "\x1B[39m "
-                "\x1B[42m" "iSH" "\x1B[39m "
-                "\x1B[43m" "iSH" "\x1B[39m "
-                "\x1B[44m" "iSH" "\x1B[39m "
-                "\x1B[45m" "iSH" "\x1B[39m "
-                "\x1B[46m" "iSH" "\x1B[39m "
-                "\x1B[47m" "iSH" "\x1B[39m" "\x1B[0m\x1B[1m\n"
-                "\x1B[90m" "iSH" "\x1B[39m "
-                "\x1B[91m" "iSH" "\x1B[39m "
-                "\x1B[92m" "iSH" "\x1B[39m "
-                "\x1B[93m" "iSH" "\x1B[39m "
-                "\x1B[94m" "iSH" "\x1B[39m "
-                "\x1B[95m" "iSH" "\x1B[39m "
-                "\x1B[96m" "iSH" "\x1B[39m "
-                "\x1B[97m" "iSH" "\x1B[39m" "\n\x1B[7m"
-                "\x1B[100m" "iSH" "\x1B[39m "
-                "\x1B[101m" "iSH" "\x1B[39m "
-                "\x1B[102m" "iSH" "\x1B[39m "
-                "\x1B[103m" "iSH" "\x1B[39m "
-                "\x1B[104m" "iSH" "\x1B[39m "
-                "\x1B[105m" "iSH" "\x1B[39m "
-                "\x1B[106m" "iSH" "\x1B[39m "
-                "\x1B[107m" "iSH" "\x1B[39m" "\x1B[0m\n"
+                "\x1B[30m" "Saush" "\x1B[39m "
+                "\x1B[31m" "Saush" "\x1B[39m "
+                "\x1B[32m" "Saush" "\x1B[39m "
+                "\x1B[33m" "Saush" "\x1B[39m "
+                "\x1B[34m" "Saush" "\x1B[39m "
+                "\x1B[35m" "Saush" "\x1B[39m "
+                "\x1B[36m" "Saush" "\x1B[39m "
+                "\x1B[37m" "Saush" "\x1B[39m" "\n\x1B[7m"
+                "\x1B[40m" "Saush" "\x1B[39m "
+                "\x1B[41m" "Saush" "\x1B[39m "
+                "\x1B[42m" "Saush" "\x1B[39m "
+                "\x1B[43m" "Saush" "\x1B[39m "
+                "\x1B[44m" "Saush" "\x1B[39m "
+                "\x1B[45m" "Saush" "\x1B[39m "
+                "\x1B[46m" "Saush" "\x1B[39m "
+                "\x1B[47m" "Saush" "\x1B[39m" "\x1B[0m\x1B[1m\n"
+                "\x1B[90m" "Saush" "\x1B[39m "
+                "\x1B[91m" "Saush" "\x1B[39m "
+                "\x1B[92m" "Saush" "\x1B[39m "
+                "\x1B[93m" "Saush" "\x1B[39m "
+                "\x1B[94m" "Saush" "\x1B[39m "
+                "\x1B[95m" "Saush" "\x1B[39m "
+                "\x1B[96m" "Saush" "\x1B[39m "
+                "\x1B[97m" "Saush" "\x1B[39m" "\n\x1B[7m"
+                "\x1B[100m" "Saush" "\x1B[39m "
+                "\x1B[101m" "Saush" "\x1B[39m "
+                "\x1B[102m" "Saush" "\x1B[39m "
+                "\x1B[103m" "Saush" "\x1B[39m "
+                "\x1B[104m" "Saush" "\x1B[39m "
+                "\x1B[105m" "Saush" "\x1B[39m "
+                "\x1B[106m" "Saush" "\x1B[39m "
+                "\x1B[107m" "Saush" "\x1B[39m" "\x1B[0m\n"
                 );
     return 0;
 }
@@ -160,7 +160,37 @@ static int proc_ish_show_version(struct proc_entry *UNUSED(entry), struct proc_d
     return 0;
 }
 
+int (*get_hand_settings)(char **buffer, size_t *size);
+
+static int proc_ish_hand_settings(struct proc_entry *UNUSED(entry), struct proc_data *data) {
+    char *json = NULL;
+    size_t size = 0;
+    int err = get_hand_settings ? get_hand_settings(&json, &size) : 0;
+    if (size)
+        proc_buf_append(data, json, size);
+    free(json);
+    return err;
+}
+
+int (*transfer_ios_file)(bool pick, const char *path);
+
+static ssize_t proc_transfer_file(struct proc_entry *entry, struct proc_data *data, off_t offset) {
+    if (!transfer_ios_file)
+        return _ENODEV;
+    if (offset || !data->size || data->size >= 4096 || memchr(data->data, 0, data->size))
+        return _EINVAL;
+    char *path = strndup(data->data, data->size);
+    if (!path)
+        return _ENOMEM;
+    int err = transfer_ios_file(strcmp(entry->meta->name, "pick-file") == 0, path);
+    free(path);
+    return err < 0 ? err : (ssize_t) data->size;
+}
+
 struct proc_children proc_ish_children = PROC_CHILDREN({
+    {"pick-file", S_IFREG | 0200, .pwrite = proc_transfer_file},
+    {"share-file", S_IFREG | 0200, .pwrite = proc_transfer_file},
+    {"hand-settings", S_IFREG | 0400, .show = proc_ish_hand_settings},
     {"colors", .show = proc_ish_show_colors},
     {".defaults", S_IFDIR, .readdir = proc_ish_underlying_defaults_readdir},
     {"defaults", S_IFDIR, .readdir = proc_ish_defaults_readdir},

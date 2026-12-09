@@ -252,3 +252,48 @@ void file_lock_remove_owned_by(struct fd *fd, void *owner) {
     }
     unlock(&inode->lock);
 }
+
+int guest_flock(struct fd *fd, int operation) {
+    int mode = operation & ~LOCK_NB_;
+    if (mode != LOCK_EX_ && mode != LOCK_SH_ && mode != LOCK_UN_)
+        return _EINVAL;
+    struct inode_data *inode = fd->inode;
+    if (!inode)
+        return _EBADF;
+    int err = 0;
+    lock(&inode->lock);
+retry:
+    if (fd->flock_mode == mode)
+        goto out;
+    // Linux releases the previous lock before attempting a conversion.
+    if (fd->flock_mode) {
+        if (fd->flock_mode == LOCK_SH_)
+            inode->flock_readers--;
+        else
+            inode->flock_writer = false;
+        fd->flock_mode = 0;
+        notify(&inode->flock_changed);
+    }
+    if (mode == LOCK_UN_)
+        goto out;
+    while (inode->flock_writer || (mode == LOCK_EX_ && inode->flock_readers)) {
+        if (operation & LOCK_NB_) {
+            err = _EAGAIN;
+            goto out;
+        }
+        err = wait_for(&inode->flock_changed, &inode->lock, NULL);
+        if (err < 0)
+            goto out;
+        // A dup of this fd may have acquired a lock while we slept.
+        if (fd->flock_mode)
+            goto retry;
+    }
+    fd->flock_mode = mode;
+    if (mode == LOCK_SH_)
+        inode->flock_readers++;
+    else
+        inode->flock_writer = true;
+out:
+    unlock(&inode->lock);
+    return err;
+}

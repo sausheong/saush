@@ -29,7 +29,7 @@ static int proc_show_cpuinfo(struct proc_entry *UNUSED(entry), struct proc_data 
     unsigned cpus = sysconf(_SC_NPROCESSORS_ONLN);
     for (unsigned i = 0; i < cpus; i++) {
         proc_printf(buf, "processor\t: %u\n", i);
-        proc_printf(buf, "vendor_id\t: iSH\n");
+        proc_printf(buf, "vendor_id\t: Saush\n");
         proc_printf(buf, "\n");
     }
     return 0;

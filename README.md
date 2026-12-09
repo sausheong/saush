@@ -1,72 +1,89 @@
-# [iSH](https://ish.app)
+# Saush
 
-[![Build Status](https://github.com/ish-app/ish/actions/workflows/ci.yml/badge.svg)](https://github.com/ish-app/ish/actions)
-[![goto counter](https://img.shields.io/github/search/ish-app/ish/goto.svg)](https://github.com/ish-app/ish/search?q=goto)
-[![fuck counter](https://img.shields.io/github/search/ish-app/ish/fuck.svg)](https://github.com/ish-app/ish/search?q=fuck)
-[![shit counter](https://img.shields.io/github/search/ish-app/ish/shit.svg)](https://github.com/ish-app/ish/search?q=shit)
+Saush is an iOS terminal for connecting to remote servers over SSH. It opens in a local 32-bit x86 Alpine Linux shell with OpenSSH, Git, Bash, and Hand, a terminal-based coding assistant. The Linux environment runs on your device using the [iSH emulator](https://github.com/ish-app/ish).
 
-<p align="center">
-<a href="https://ish.app">
-<img src="https://ish.app/assets/github-readme.png">
-</a>
-</p>
+## Connect to a server
 
-A project to get a Linux shell running on iOS, using usermode x86 emulation and syscall translation.
+From the Saush prompt, connect with your usual SSH username and hostname. Type `exit` to return to the local shell.
 
-For the current status of the project, check the issues tab, and the commit logs.
+```sh
+ssh user@server.example
+```
 
-- [App Store page](https://apps.apple.com/us/app/ish-shell/id1436902243)
-- [TestFlight beta](https://testflight.apple.com/join/97i7KM8O)
-- [Discord server](https://discord.gg/HFAXj44)
-- [Wiki with help and tutorials](https://github.com/ish-app/ish/wiki)
-- [README中文](https://github.com/ish-app/ish/blob/master/README_ZH.md) (如若未能保持最新，请提交PR以更新)
+For a server you use often, add an alias to `~/.ssh/config` inside Saush. The same alias works with SSH and both file-transfer commands below.
 
-# Hacking
+```sshconfig
+Host work
+    HostName server.example
+    User yourname
+    Port 2222
+```
 
-> [!NOTE]  
-> iSH is still under active development but currently not taking external contributions. [Issues](https://github.com/ish-app/ish/issues) and [discussions](https://github.com/ish-app/ish/discussions) will still remain open (as well as other channels for feedback, such as our Discord server), but for the time being pull requests will not be accepted as we focus on core project priorities. Forks are welcome as always, provided they comply with the terms of iSH's [license](https://github.com/ish-app/ish/blob/master/LICENSE.md).
+## Transfer files with SFTP
 
-This project has a git submodule, make sure to clone with `--recurse-submodules` or run `git submodule update --init` after cloning.
+Run these commands in the **local Saush shell**. Replace `work` with your SSH alias or `user@host`. OpenSSH handles authentication and host-key prompts in the terminal.
 
-You'll need these things to build the project:
+| Command | What it does |
+| --- | --- |
+| `sftp work` | Opens an interactive SFTP session. Use `ls`, `get`, `put`, and `bye`. |
+| `saush-sftp put work` | Opens the iOS Files picker and uploads the selected file to the remote login directory. |
+| `saush-sftp put work "/remote/My Documents"` | Uploads the selected file to a specific remote directory. |
+| `saush-sftp get work "/remote/My Documents/report.txt"` | Downloads a file and opens the iOS share sheet. Choose **Save to Files** or another app. |
 
- - Python 3
-   + Meson (`pip3 install meson`)
- - Ninja
- - Clang and LLD (on mac, `brew install llvm`, on linux, `sudo apt install clang lld` or `sudo pacman -S clang lld` or whatever)
- - sqlite3 (this is so common it may already be installed on linux and is definitely already installed on mac. if not, do something like `sudo apt install libsqlite3-dev`)
- - libarchive (`brew install libarchive`, `sudo port install libarchive`, `sudo apt install libarchive-dev`) TODO: bundle this dependency
+## Use Hand
+
+1. Tap the gear in Saush and open **Hand Settings**. Enter your provider’s OpenAI-compatible **Base URL**, the exact **Model ID** it serves, and an **API key** if the endpoint requires one. Tap **Save**. Saush stores these settings in the device Keychain and applies them the next time Hand starts.
+2. From the local shell, change to the project you want Hand to work on. To try it with a small example, run the following commands.
+
+   ```sh
+   mkdir -p ~/hand-demo
+   cd ~/hand-demo
+   printf 'Hello from Saush!\n' > greeting.txt
+   hand
+   ```
+
+3. At the Hand prompt, ask **“What does greeting.txt contain?”** Hand can read and edit project files and run shell commands in the guest. Your configured model endpoint processes the conversation and any file or command output Hand includes.
+4. Swipe down to read earlier messages and up to return to newer ones. Type `/usage` for token counts or `/saush` for phone controls and transfer commands.
+
+**Tool approvals.** Saush starts Hand with automatic approval, so it can run commands and change files without asking. To review tool requests, start it from your project with `hand --dangerously-skip-permissions=false`.
+
+**Workspace and configuration.** Running `hand` without arguments from your home directory opens `~/project`. Run `hand --version` to check the installation without a provider account. To switch endpoints, save the new settings and restart Hand. **Clear Settings** removes the saved connection and restores Hand’s own provider configuration.
 
 ## Build for iOS
 
-Open the project in Xcode, open iSH.xcconfig, and change `ROOT_BUNDLE_IDENTIFIER` to something unique. You'll also need to update the development team ID in the project (not target!) build settings. Then click Run. There are scripts that should do everything else automatically. If you run into any problems, open an issue and I'll try to help.
+Clone the repository with its submodules, install the build tools on macOS, and open the Xcode project.
 
-## Build command line tool for testing
+```sh
+git clone --recurse-submodules https://github.com/sausheong/saush.git
+cd saush
+brew install meson ninja llvm lld
+open iSH.xcodeproj
+```
 
-To set up your environment, cd to the project and run `meson build` to create a build directory in `build`. Then cd to the build directory and run `ninja`.
+For an existing checkout, run `git submodule update --init --recursive`. Select the **iSH** scheme in Xcode. To sign for your own device, set your development team and a unique root bundle identifier in [app/iSH.xcconfig](app/iSH.xcconfig), and enable the matching App Group for the app and its Files extension. Choose your device and run the scheme.
 
-To set up a self-contained Alpine linux filesystem, download the Alpine minirootfs tarball for i386 from the [Alpine website](https://alpinelinux.org/downloads/) and run `./tools/fakefsify`, with the minirootfs tarball as the first argument and the name of the output directory as the second argument. Then you can run things inside the Alpine filesystem with `./ish -f alpine /bin/sh`, assuming the output directory is called `alpine`. If `tools/fakefsify` doesn't exist for you in your build directory, that might be because it couldn't find libarchive on your system (see above for ways to install it.)
+### Test the emulator from the command line
 
-You can replace `ish` with `tools/ptraceomatic` to run the program in a real process and single step and compare the registers at each step. I use it for debugging. Requires 64-bit Linux 4.11 or later.
+Install Python 3, Meson, Ninja, Clang, LLD, SQLite development headers, and libarchive development headers. From the repository root, run:
 
-## Logging
+```sh
+meson setup build
+meson compile -C build
+meson test -C build --print-errorlogs
+```
 
-iSH has several logging channels which can be enabled at build time. By default, all of them are disabled. To enable them:
+The first end-to-end test run downloads an Alpine filesystem. To create a guest manually, download an Alpine **x86** minirootfs, run `build/tools/fakefsify path/to/minirootfs.tar.gz alpine`, then start it with `build/ish -f alpine /bin/sh`. On 64-bit Linux, `build/tools/ptraceomatic` can compare guest registers against a native process while stepping through instructions.
 
-- In Xcode: Set the `ISH_LOG` setting in iSH.xcconfig to a space-separated list of log channels.
-- With Meson (command line tool for testing): Run `meson configure -Dlog="<space-separated list of log channels>"`.
+For emulator tracing, set `ISH_LOG` in Xcode or run `meson configure build -Dlog=strace`. Channels include `strace` for system calls, `instr` for individual instructions, and `verbose` for additional diagnostics.
 
-Available channels:
+### Rebuild the bundled Hand executable
 
-- `strace`: The most useful channel, logs the parameters and return value of almost every system call.
-- `instr`: Logs every instruction executed by the emulator. This slows things down a lot.
-- `verbose`: Debug logs that don't fit into another category.
-- Grep for `DEFAULT_CHANNEL` to see if more log channels have been added since this list was updated.
+Saush includes Hand v0.3.4 from [commit 201bda7](https://github.com/sausheong/hand/tree/201bda7bf531e8622d9f2a06f82237619371dbc0). In a checkout of that commit, apply the [Saush integration patch](tools/hand/saush-settings.patch) with `git apply`. Using Go 1.26.10, build the guest executable with:
 
-# A note on the interpreter
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=386 GO386=softfloat go build -trimpath \
+  -ldflags='-s -w -X main.version=v0.3.4 -X main.buildCommit=201bda7bf531e8622d9f2a06f82237619371dbc0' \
+  -o hand-linux-386 ./cmd/hand
+```
 
-Possibly the most interesting thing I wrote as part of iSH is the interpreter. It's not quite a JIT since it doesn't target machine code. Instead it generates an array of pointers to functions called gadgets, and each gadget ends with a tailcall to the next function; like the threaded code technique used by some Forth interpreters. The result is a speedup of roughly 3-5x compared to emulation using a simpler switch dispatch.
-
-Unfortunately, I made the decision to write nearly all of the gadgets in assembly language. This was probably a good decision with regards to performance (though I'll never know for sure), but a horrible decision with regards to readability, maintainability, and my sanity. The amount of bullshit I've had to put up with from the compiler/assembler/linker is insane. It's like there's a demon in there that makes sure my code is sufficiently deformed, and if not, makes up stupid reasons why it shouldn't compile. In order to stay sane while writing this code, I've had to ignore best practices in code structure and naming. You'll find macros and variables with such descriptive names as `ss` and `s` and `a`. Assembler macros nested beyond belief. And to top it off, there are almost no comments.
-
-So a warning: Long-term exposure to this code may cause loss of sanity, nightmares about GAS macros and linker errors, or any number of other debilitating side effects. This code is known to the State of California to cause cancer, birth defects, and reproductive harm.
+Copy the result to `app/Hand/hand-linux-386` in the Saush checkout before building the app. The launcher sets the Go runtime options for the emulator. On first root login, the default Alpine 3.19 guest installs its shell, Git, and SSH tools from the signed packages bundled with Saush.
