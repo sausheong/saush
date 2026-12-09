@@ -87,3 +87,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=386 GO386=softfloat go build -trimpath \
 ```
 
 Copy the result to `app/Hand/hand-linux-386` in the Saush checkout before building the app. The launcher sets the Go runtime options for the emulator. On first root login, the default Alpine 3.19 guest installs its shell, Git, and SSH tools from the signed packages bundled with Saush.
+
+## Privacy
+
+Read the [Saush privacy policy](PRIVACY.md) for details about local files, Hand requests, and diagnostics.
