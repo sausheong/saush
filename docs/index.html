@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Saush — SSH and Debian for iPhone and iPad</title>
+        <meta
+            name="description"
+            content="Connect to servers over SSH, transfer files with SFTP, or work locally in Debian 13 with Git, Bash and Hand. Saush is free and open source."
+        />
+        <meta name="theme-color" content="#fcf9f1" />
+        <meta property="og:title" content="Saush — Your terminal, to go." />
+        <meta
+            property="og:description"
+            content="A free, open-source SSH client and local Debian shell for iPhone and iPad."
+        />
+        <meta property="og:image" content="https://sausheong.github.io/saush/assets/saush.png" />
+        <link rel="icon" href="assets/saush.png" />
+        <link rel="preload" href="assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin />
+        <link rel="stylesheet" href="style.css" />
+        <script defer src="site.js"></script>
+    </head>
+    <body id="top">
+        <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+            <symbol id="github" viewBox="0 0 24 24">
+                <path
+                    fill="currentColor"
+                    stroke="none"
+                    d="M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.7.8 1.2 1.8 1.2 3.1 0 4.5-2.8 5.5-5.4 5.8.5.4.9 1.1.9 2.2v3.3c0 .3.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"
+                />
+            </symbol>
+            <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M5 5h14v14" /></symbol>
+            <symbol id="plane" viewBox="0 0 24 24"><path d="m2 10 20-8-8 20-3-9zM11 13 22 2" /></symbol>
+        </svg>
+        <header class="wrap">
+            <a class="brand" href="#top"><img src="assets/saush.png" width="46" height="46" alt="" />Saush</a>
+            <nav aria-label="Main">
+                <a href="#features">Features</a><a href="#start">Quick start</a><a href="#faq">FAQ</a>
+            </nav>
+            <a class="repo" href="https://github.com/sausheong/saush"
+                ><svg aria-hidden="true"><use href="#github" /></svg>GitHub<svg
+                    class="arrow"
+                    aria-hidden="true"
+                >
+                    <use href="#arrow" /></svg
+            ></a>
+        </header>
+        <main>
+            <section class="hero wrap" aria-labelledby="title">
+                <div class="intro">
+                    <p class="eyebrow"><span></span> For iPhone &amp; iPad</p>
+                    <h1 id="title">Your terminal,<br /><em>to go.</em></h1>
+                    <p class="lead">
+                        SSH into your server, move files with SFTP, or work offline in a full Debian shell.
+                        All from your iPhone or iPad.
+                    </p>
+                    <div class="actions">
+                        <a class="button" href="https://testflight.apple.com/join/qyV24nEt"
+                            ><svg aria-hidden="true"><use href="#plane" /></svg>Join the beta</a
+                        >
+                        <a class="guide" href="#start">Quick start <span aria-hidden="true">↓</span></a>
+                    </div>
+                    <p class="note">Free and open source · Beta via TestFlight</p>
+                </div>
+                <figure>
+                    <img class="landscape" src="assets/coast.svg" alt="" />
+                    <div class="phone">
+                        <img
+                            id="screen"
+                            src="assets/debian.png"
+                            alt="Saush running Git and Bash locally on Debian 13 ARM64"
+                        />
+                    </div>
+                    <figcaption>
+                        <div class="switch" role="group" aria-label="Preview Saush screenshots" hidden>
+                            <button
+                                aria-pressed="true"
+                                data-image="debian"
+                                data-alt="Saush running Git and Bash locally on Debian 13 ARM64"
+                            >
+                                Debian
+                            </button>
+                            <button
+                                aria-pressed="false"
+                                data-image="files"
+                                data-alt="Saush downloading release notes from a sample server using SFTP"
+                            >
+                                SFTP
+                            </button>
+                            <button
+                                aria-pressed="false"
+                                data-image="hand"
+                                data-alt="A sample Hand conversation about the local Debian system"
+                            >
+                                Hand
+                            </button>
+                        </div>
+                        <small>Saush 2.0.1 preview · Beta builds may differ</small>
+                    </figcaption>
+                </figure>
+            </section>
+            <section id="features" class="features wrap" aria-label="Features">
+                <article>
+                    <svg viewBox="0 0 32 32" aria-hidden="true">
+                        <rect x="3" y="5" width="26" height="22" rx="4" />
+                        <path d="m9 12 4 4-4 4m8 0h6" />
+                    </svg>
+                    <h2>Pick up a session</h2>
+                    <p>
+                        Save SSH hosts and switch between tabs. Reconnect to a tmux session to keep working
+                        where you left off.
+                    </p>
+                </article>
+                <article>
+                    <svg viewBox="0 0 32 32" aria-hidden="true">
+                        <path
+                            d="M27 13V10a2 2 0 0 0-2-2H15l-3-3H5a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h9M3 13h24m-8 9 5-5 5 5m-5-5v12"
+                        />
+                    </svg>
+                    <h2>Move files both ways</h2>
+                    <p>
+                        Browse a remote directory over SFTP. Upload from the Files app or save a download
+                        straight to your device.
+                    </p>
+                </article>
+                <article>
+                    <svg viewBox="0 0 32 32" aria-hidden="true">
+                        <circle cx="16" cy="16" r="13" />
+                        <ellipse cx="16" cy="16" rx="6" ry="13" />
+                        <path d="M3 16h26" />
+                    </svg>
+                    <h2>Build on Debian</h2>
+                    <p>
+                        Run Bash and Git locally on Debian 13 ARM64. Install packages with APT and preview a
+                        local site in the built-in browser.
+                    </p>
+                </article>
+                <article>
+                    <svg viewBox="0 0 32 32" aria-hidden="true">
+                        <path
+                            d="M14 5c1 9 3 11 11 12-8 1-10 3-11 12C13 20 11 18 3 17c8-1 10-3 11-12Zm11-3v8m-4-4h8"
+                        />
+                    </svg>
+                    <h2>Code with Hand</h2>
+                    <p>
+                        Connect your own model provider. Ask Hand to explain a project, edit a file, or run a
+                        test in your local shell.
+                    </p>
+                </article>
+            </section>
+            <section id="start">
+                <div class="wrap split">
+                    <div>
+                        <p class="label">Quick start</p>
+                        <h2>First commands</h2>
+                        <p>
+                            Install <a href="https://testflight.apple.com/join/qyV24nEt">the beta</a> or
+                            <a href="https://github.com/sausheong/saush#build-for-ios">build from source</a>.
+                            Open a local tab in Saush and choose a task.
+                        </p>
+                        <a class="textlink" href="https://github.com/sausheong/saush#readme"
+                            >Read the full guide
+                            <svg class="arrow" aria-hidden="true"><use href="#arrow" /></svg
+                        ></a>
+                    </div>
+                    <div class="examples">
+                        <details open>
+                            <summary>Connect to a server</summary>
+                            <p>
+                                Replace the username and host with yours. To save the connection, tap
+                                <b>… → Sessions → +</b>.
+                            </p>
+                            <pre><code>ssh user@server.example</code></pre>
+                        </details>
+                        <details>
+                            <summary>Start a file transfer</summary>
+                            <p>
+                                Connect with SFTP, then use <code>ls</code>, <code>get</code> or
+                                <code>put</code>. Type <code>bye</code> to disconnect.
+                            </p>
+                            <pre><code>sftp user@server.example</code></pre>
+                        </details>
+                        <details>
+                            <summary>Preview a website on Debian</summary>
+                            <p>
+                                Run these commands, then tap the globe and open <code>127.0.0.1:8080</code>.
+                                Press Ctrl+C to stop the server.
+                            </p>
+                            <pre><code>apt update
+apt install python3
+mkdir -p ~/site
+cd ~/site
+echo '&lt;h1&gt;Hello, Saush!&lt;/h1&gt;' &gt; index.html
+python3 -m http.server 8080 --bind 127.0.0.1</code></pre>
+                        </details>
+                        <details>
+                            <summary>Ask Hand about a project</summary>
+                            <p>
+                                In <b>… → Settings → Hand Settings</b>, save your provider’s base URL, model
+                                ID and optional API key. Try asking “What does greeting.txt contain?”
+                            </p>
+                            <pre><code>mkdir -p ~/demo
+cd ~/demo
+echo 'Hello, Saush!' &gt; greeting.txt
+hand</code></pre>
+                            <p>
+                                Hand automatically approves tools by default. To review requests, start it
+                                with <code>hand --dangerously-skip-permissions=false</code>.
+                            </p>
+                        </details>
+                    </div>
+                </div>
+            </section>
+            <section id="faq" class="wrap split">
+                <div>
+                    <p class="label">FAQ</p>
+                    <h2>Good to know</h2>
+                </div>
+                <div>
+                    <details>
+                        <summary>Do I need a server?</summary>
+                        <p>
+                            No. Saush runs Debian locally on your device. You can work offline with installed
+                            tools and local files. SSH, package downloads and hosted models need a network
+                            connection.
+                        </p>
+                    </details>
+                    <details>
+                        <summary>Which version can I install?</summary>
+                        <p>
+                            This page previews Saush 2.0.1. The public TestFlight group may offer an earlier
+                            version with a different local shell. Check the build description in TestFlight
+                            before installing.
+                        </p>
+                    </details>
+                    <details>
+                        <summary>Does Saush cost anything?</summary>
+                        <p>
+                            Saush is free and open source. If you use Hand, your chosen model provider may
+                            charge for requests.
+                        </p>
+                    </details>
+                    <details>
+                        <summary>Where does Hand send my data?</summary>
+                        <p>
+                            Hand sends prompts and relevant context, including file contents or command
+                            output, directly to the model endpoint you configure. Your provider’s retention
+                            policy applies. Saush stores connection settings in the device Keychain.
+                            <a href="https://github.com/sausheong/saush/blob/master/PRIVACY.md"
+                                >Read the privacy policy</a
+                            >.
+                        </p>
+                    </details>
+                </div>
+            </section>
+        </main>
+        <footer class="wrap">
+            <a class="brand" href="#top"><img src="assets/saush.png" alt="" width="36" height="36" />Saush</a
+            ><a href="https://github.com/sausheong/saush">Source</a
+            ><a href="https://github.com/sausheong/saush/issues">Report an issue</a
+            ><a href="https://github.com/sausheong/saush/blob/master/PRIVACY.md">Privacy</a>
+        </footer>
+    </body>
+</html>
