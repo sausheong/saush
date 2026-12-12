@@ -1,4 +1,4 @@
-# Saush
+# Saush 2.0.0
 
 Saush is a free, open-source SSH and SFTP terminal for iPhone and iPad. Connect to a remote server, or work locally in a 64-bit Debian 13 ARM64 shell with Bash, Git, OpenSSH and [Hand](#use-hand). A built-in browser lets you test web apps without leaving Saush.
 
@@ -8,6 +8,7 @@ Saush is a free, open-source SSH and SFTP terminal for iPhone and iPad. Connect 
 
 | To do this | Start here |
 | --- | --- |
+| [Use Debian locally](#local-debian-shell) | Open Saush and run `dpkg --print-architecture` to check for `arm64`. |
 | [Connect over SSH](#connect-to-a-server) | Tap **… → Sessions → +** or run `ssh user@host`. |
 | [Transfer files](#transfer-files-with-sftp) | Open **… → Sessions**, tap **…** beside a saved host and choose **Browse Files**. |
 | [Import or export local files](#move-files-between-saush-and-files) | Tap **… → Import from Files…** or **Export a File…**. |
@@ -16,18 +17,31 @@ Saush is a free, open-source SSH and SFTP terminal for iPhone and iPad. Connect 
 
 ## Local Debian shell
 
-The first launch works offline. The local shell runs as root, so you can install packages directly with APT. Commands entered after connecting over SSH run on the remote host.
+Saush 2.0.0 ships with Debian 13 (Trixie) for ARM64 as its only local Linux environment. You can open a shell offline. Bash starts in `/root` with Git, curl, SSH, SFTP and SCP ready to use.
+
+Run these commands in a **local tab** to check the distribution and CPU architecture. In an SSH tab they describe the remote server.
+
+```sh
+cat /etc/os-release
+dpkg --print-architecture
+```
+
+Use APT to install more tools. The local shell runs as root, so you can run these commands directly when online.
 
 ```sh
 apt update
 apt install python3
 ```
 
-### Upgrading from an earlier Saush installation
+Saush emulates Linux userspace and starts processes with `tini`. Run development servers in a terminal tab. Services that require a running systemd instance won't start with `systemctl`.
 
-When you upgrade from a 32-bit release, Saush creates a new Debian filesystem and copies regular files, directories and symbolic links from the active home directory (`/root`), including SSH keys, configuration and projects. Debian keeps its own login files where names overlap. Saush resets custom boot and launch commands so Bash can start. The old filesystem remains available in Settings for browsing and export. Back up important files before upgrading, especially if you have a large home directory.
+### Upgrading from a 32-bit installation
 
-Reinstall local packages with APT. The ARM64 emulator cannot run old x86 programs or boot a 32-bit filesystem. Files outside `/root` stay in the old filesystem.
+Back up important files before upgrading and allow space for both filesystems. If you already use Debian ARM64, you can skip these steps.
+
+1. On first launch, Saush creates the Debian filesystem and copies files, directories and symbolic links from the active `/root`, including SSH keys and projects. Debian keeps its own login files where names overlap. Saush resets custom boot and launch commands so Bash can start.
+2. Check your projects and SSH configuration. Reinstall packages with APT and rebuild any x86 binaries for ARM64.
+3. Open **… → Settings → Filesystems** to browse or export the old filesystem. Files outside `/root` remain there. Saush cannot boot the old 32-bit filesystem.
 
 ## Connect to a server
 
@@ -146,6 +160,12 @@ For an existing checkout, run `git submodule update --init --recursive`. Select 
 The builder verifies the pinned Debian slim layer and package checksums, installs the packages inside a temporary emulated guest and exports `build/debian/root.tar.gz`. Xcode builds this archive if missing. Rerun the builder after changing the [package manifest](tools/debian/packages.sha256) or [provisioning script](tools/debian/provision.sh). The verifier reimports the archive and checks package state, case-sensitive filenames and ARM64 instructions.
 
 ### Test the app
+
+After building the image, run the offline Debian and shell checks from the repository root. The first run imports the image into `e2e_out/debian-arm64`. Later runs reuse that filesystem.
+
+```sh
+bash tests/e2e/e2e.bash -y
+```
 
 To start a disposable local shell on the Mac, run the following with an unused destination directory.
 
