@@ -8,6 +8,7 @@
 #import <FileProvider/FileProvider.h>
 #import "Roots.h"
 #import "AppGroup.h"
+#import "UserPreferences.h"
 #import "NSObject+SaneKVO.h"
 #include "tools/fakefs.h"
 
@@ -41,29 +42,63 @@ static NSString *kDefaultRoot = @"Default Root";
         NSError *error = nil;
         NSArray<NSString *> *rootNames = [NSFileManager.defaultManager contentsOfDirectoryAtPath:RootsDir().path error:&error];
         NSAssert(error == nil, @"couldn't list roots: %@", error);
-        self.roots = [rootNames mutableCopy];
-        if (!self.roots.count) {
-            // import default root
-            NSError *error;
-            if (![self importRootFromArchive:[NSBundle.mainBundle URLForResource:@"root" withExtension:@"tar.gz"]
-                                        name:@"default"
-                                       error:&error
-                            progressReporter:nil]) {
-                NSAssert(NO, @"failed to import default root, error %@", error);
+        self.roots = [NSMutableOrderedSet orderedSetWithArray:rootNames];
+        NSString *selected = self.defaultRoot;
+        if (!selected || ![self.roots containsObject:selected])
+            selected = [self.roots containsObject:@"default"] ? @"default" : self.roots.firstObject;
+        if (!selected || [self isLegacyRoot:selected]) {
+            NSString *name = selected ? @"Debian" : @"default";
+            NSURL *legacy = selected ? [self rootUrl:selected] : nil;
+            // A completed staging directory can survive termination just before
+            // saving the default. Never overwrite a user's existing Debian root.
+            for (NSUInteger suffix = 2; [NSFileManager.defaultManager fileExistsAtPath:[self rootUrl:name].path]; suffix++) {
+                NSURL *marker = [[self rootUrl:name] URLByAppendingPathComponent:@".saush-source"];
+                if ([[NSString stringWithContentsOfURL:marker encoding:NSUTF8StringEncoding error:nil] isEqual:selected])
+                    break;
+                name = [NSString stringWithFormat:@"Debian-%lu", (unsigned long)suffix];
             }
-            _wantsVersionFile = YES;
+            if (![self.roots containsObject:name] &&
+                ![self importRootFromArchive:[NSBundle.mainBundle URLForResource:@"root" withExtension:@"tar.gz"]
+                                        name:name error:&error progressReporter:nil migrateFrom:legacy]) {
+                NSLog(@"Failed to install Debian: %@", error);
+                return self;
+            }
+            if (legacy) {
+                // A saved Alpine launch command may reference ash or another x86 binary.
+                NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+                NSDictionary *saved = [prefs persistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
+                for (NSString *key in @[kPreferenceBootCommandKey, kPreferenceLaunchCommandKey]) {
+                    if (saved[key]) {
+                        [prefs setObject:saved[key] forKey:[@"Legacy " stringByAppendingString:key]];
+                        [prefs removeObjectForKey:key];
+                    }
+                }
+            }
+            selected = name;
         }
+        self.defaultRoot = selected;
         [self observe:@[@"roots"] options:0 owner:self usingBlock:^(typeof(self) self) {
             if (self.defaultRoot == nil && self.roots.count)
                 self.defaultRoot = self.roots[0];
             [self syncFileProviderDomains];
         }];
         [self syncFileProviderDomains];
-
-        if ((!self.defaultRoot || ![self.roots containsObject:self.defaultRoot]) && self.roots.count)
-            self.defaultRoot = self.roots.firstObject;
     }
     return self;
+}
+
+- (BOOL)isLegacyRoot:(NSString *)name {
+    NSURL *data = [[self rootUrl:name] URLByAppendingPathComponent:@"data"];
+    for (NSString *binary in @[@"bin/busybox", @"usr/bin/dash", @"bin/bash", @"bin/sh"]) {
+        NSFileHandle *file = [NSFileHandle fileHandleForReadingFromURL:[data URLByAppendingPathComponent:binary] error:nil];
+        NSData *header = [file readDataOfLength:20];
+        [file closeFile];
+        if (header.length == 20 && !memcmp(header.bytes, "\177ELF", 4)) {
+            const uint8_t *bytes = header.bytes;
+            return bytes[4] != 2 || bytes[18] != 183 || bytes[19] != 0;
+        }
+    }
+    return NO;
 }
 
 - (NSString *)defaultRoot {
@@ -127,6 +162,11 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
 }
 
 - (BOOL)importRootFromArchive:(NSURL *)archive name:(NSString *)name error:(NSError **)error progressReporter:(id<ProgressReporter> _Nullable)progress {
+    return [self importRootFromArchive:archive name:name error:error progressReporter:progress migrateFrom:nil];
+}
+
+- (BOOL)importRootFromArchive:(NSURL *)archive name:(NSString *)name error:(NSError **)error
+             progressReporter:(id<ProgressReporter>)progress migrateFrom:(NSURL *)legacy {
     NSAssert(![self.roots containsObject:name], @"root already exists: %@", name);
     struct fakefsify_error fs_err;
     NSURL *destination = [self rootUrl:name];
@@ -150,8 +190,21 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
         [NSFileManager.defaultManager removeItemAtURL:tempDestination error:nil];
         return NO;
     }
-    if (![NSFileManager.defaultManager moveItemAtURL:tempDestination toURL:destination error:error])
+    if (legacy) {
+        NSURL *marker = [tempDestination URLByAppendingPathComponent:@".saush-source"];
+        if (!fakefs_copy_home(legacy.fileSystemRepresentation, tempDestination.fileSystemRepresentation) ||
+            ![legacy.lastPathComponent writeToURL:marker atomically:YES encoding:NSUTF8StringEncoding error:error]) {
+            if (error) *error = [NSError errorWithDomain:@"Saush" code:1 userInfo:@{
+                NSLocalizedDescriptionKey: @"Could not copy the home directory. The original filesystem is unchanged."
+            }];
+            [NSFileManager.defaultManager removeItemAtURL:tempDestination error:nil];
+            return NO;
+        }
+    }
+    if (![NSFileManager.defaultManager moveItemAtURL:tempDestination toURL:destination error:error]) {
+        [NSFileManager.defaultManager removeItemAtURL:tempDestination error:nil];
         return NO;
+    }
 
     void (^addRoot)(void) = ^{
         [[self mutableOrderedSetValueForKey:@"roots"] addObject:name];

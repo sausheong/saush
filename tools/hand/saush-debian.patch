@@ -1,0 +1,1207 @@
+diff --git a/cmd/hand/main.go b/cmd/hand/main.go
+index fcf9866..b1b7bb3 100644
+--- a/cmd/hand/main.go
++++ b/cmd/hand/main.go
+@@ -10,6 +10,7 @@ import (
+ 	"flag"
+ 	"fmt"
+ 	"github.com/charmbracelet/lipgloss"
++	"github.com/muesli/termenv"
+ 	"io"
+ 	"log/slog"
+ 	"os"
+@@ -755,6 +756,11 @@ func run() (runErr error) {
+ 	m.SetAttachmentPolicy(policy)
+ 	m.SetSessionAutoApproval(*skipPermissionsFlag)
+ 	// Query before Bubble Tea starts consuming keyboard input.
++	// Saush injects NO_COLOR into every guest process. Use the terminal's
++	// adaptive palette for the interactive UI only, leaving child tools alone.
++	if os.Getenv("SAUSH_COMPACT") == "1" && os.Getenv("SAUSH_HAND_MONO") != "1" {
++		lipgloss.SetColorProfile(termenv.TrueColor)
++	}
+ 	darkBackground := lipgloss.HasDarkBackground()
+ 	if *markdownStyleFlag == "" && cfg.MarkdownStyle == "" && !darkBackground {
+ 		markdownStyle = "light"
+diff --git a/internal/agentio/spec.go b/internal/agentio/spec.go
+index ad9abb9..121851a 100644
+--- a/internal/agentio/spec.go
++++ b/internal/agentio/spec.go
+@@ -8,7 +8,7 @@ import (
+ // baseSystemPrompt is Hand's fixed identity prompt.
+ const baseSystemPrompt = `You are Hand, a terminal-based coding assistant. You can read, write, and edit files in the current workspace, run shell commands, and fetch or search the web. Track multi-step work with the todo tool. Be direct and concise: prefer making the requested change over describing what you would do.
+ 
+-This Hand build runs inside Saush on iOS, in a 64-bit ARM64 Linux guest. For environment questions, use short read-only shell commands such as uname -m, cat /etc/os-release, and command -v. The file tools are scoped to the project. Use apt for Debian arm64 or apk for Alpine aarch64 according to the installed release and keep builds modest for the emulated device. Commands run locally unless the user requests work on a specific remote host. Saush includes OpenSSH; use existing host aliases and preserve host-key verification. Interactive login prompts, file pickers, and the share sheet belong in the user’s terminal. saush-sftp put HOST [REMOTE-DIRECTORY] uploads from Files; saush-sftp get HOST REMOTE-FILE downloads to Share or Save to Files.`
++You run in Saush on iOS or iPadOS. The local shell is Bash in an emulated 64-bit Debian 13 (trixie) arm64 guest, normally as root. Use Debian arm64 binaries, glibc and apt-get. Check command -v before installing anything. For requested installs, refresh missing or stale indexes with apt-get update and prefer apt-get install --no-install-recommends. There is no systemd. Keep parallelism and output small. Treat API keys and SSH private keys as secrets. File tools stay within the workspace. For system details use short read-only shell commands such as uname -m, cat /etc/os-release and dpkg --print-architecture. Keep replies concise and readable on narrow screens. Commands run locally unless the user requests work on a specific remote host. Saush includes OpenSSH; use existing host aliases and preserve host-key verification. Interactive login prompts, file pickers, and the share sheet belong in the user’s terminal. saush-sftp put HOST [REMOTE-DIRECTORY] uploads from Files; saush-sftp get HOST REMOTE-FILE downloads to Share or Save to Files.`
+ 
+ // SystemPrompt is baseSystemPrompt's fallback form for callers/tests that
+ // reference the fixed identity text directly; BuildSystemPrompt is what
+diff --git a/internal/tui/commands.go b/internal/tui/commands.go
+index acd05e2..b79c5eb 100644
+--- a/internal/tui/commands.go
++++ b/internal/tui/commands.go
+@@ -121,6 +121,9 @@ func (m *Model) commandSuggestions() []commandDef {
+ 	if m.pending != nil || m.running {
+ 		return nil
+ 	}
++	if m.compactUI {
++		return m.mobileSuggestions()
++	}
+ 	return matchingCommands(m.textarea.Value())
+ }
+ 
+@@ -131,10 +134,16 @@ func (m *Model) renderSuggestions(suggestions []commandDef) string {
+ 	if m.suggestIndex < 0 || m.suggestIndex >= len(suggestions) {
+ 		m.suggestIndex = 0
+ 	}
++	count := m.suggestionRows(len(suggestions))
++	start := max(0, m.suggestIndex-count+1)
++	suggestions = suggestions[start : start+count]
+ 	lines := make([]string, len(suggestions))
+ 	for i, cd := range suggestions {
+ 		line := fmt.Sprintf("%-10s %s", cd.name, cd.desc)
+-		if i == m.suggestIndex {
++		if m.compactUI {
++			line = compactLine(line, m.termWidth-2) + strings.Repeat("\n", m.menuStride()-1)
++		}
++		if i+start == m.suggestIndex {
+ 			lines[i] = userLineStyle.Render("› " + line)
+ 		} else {
+ 			lines[i] = toolCallStyle.Render("  " + line)
+@@ -248,7 +257,7 @@ func (m *Model) handleCommand(text string) tea.Cmd {
+ 		m.refreshViewport()
+ 		return nil
+ 	case "/saush":
+-		m.appendNotice("Swipe down for earlier messages and up for newer ones. /usage shows full token counts.\nFrom the local shell, run ssh HOST for a terminal or sftp HOST for interactive transfers. saush-sftp put HOST picks a file from iOS Files. saush-sftp get HOST REMOTE-FILE opens Share or Save to Files. HOST can be an alias in ~/.ssh/config.", "toolCallStyle")
++		m.appendNotice("Debian 13 · ARM64\n\n+  Attach a project file\n@  Reference a path\n/  Find a command\n↶  Recall a prompt\n\nTap a tool summary for details. Hold a reply to copy it. Tap code to copy the block. Return queues a follow-up while Hand works. Auto means tools run without asking.\n\n/output  Captured output\n/usage   Tokens\n/timing  Turn details\n/mouse off  Select text\n\nIn the local shell\n  apt update && apt install PACKAGE\n  ssh HOST   ·   sftp HOST\n  saush-sftp put HOST\n  saush-sftp get HOST FILE", "toolCallStyle")
+ 		m.refreshViewport()
+ 		return nil
+ 	case "/mouse":
+diff --git a/internal/tui/completion.go b/internal/tui/completion.go
+index a00b00e..db4a386 100644
+--- a/internal/tui/completion.go
++++ b/internal/tui/completion.go
+@@ -51,11 +51,18 @@ func (m *Model) applyReferenceCompletion(msg referenceCompletionMsg) {
+ 	if len(msg.result.Candidates) == 0 {
+ 		return
+ 	}
++	if m.compactUI {
++		m.mobile.files = &msg
++		m.suggestIndex = 0
++		return
++	}
+ 	if len(msg.result.Candidates) > 1 {
+ 		m.queueMessage(strings.Join(msg.result.Candidates, "\n"))
+ 		return
+ 	}
+-	replacement := msg.result.Candidates[0]
++	m.insertCandidate(msg, msg.result.Candidates[0])
++}
++func (m *Model) insertCandidate(msg referenceCompletionMsg, replacement string) {
+ 	text := msg.text[:msg.result.Start] + replacement + msg.text[msg.result.End:]
+ 	m.textarea.SetValue(text)
+ 	if m.textarea.Value() != text {
+diff --git a/internal/tui/markdown_layout.go b/internal/tui/markdown_layout.go
+index 9b6cfbc..fa3c0c0 100644
+--- a/internal/tui/markdown_layout.go
++++ b/internal/tui/markdown_layout.go
+@@ -21,6 +21,7 @@ func (m *Model) startMarkdownLayout(sources map[int]sourceLayout) {
+ 	ctx, cancel := context.WithCancel(context.Background())
+ 	task := &markdownLayout{cancel: cancel, done: make(chan struct{}), width: m.termWidth, style: m.markdownStyle, epoch: m.layoutEpoch}
+ 	m.markdownLayout = task
++	compact := m.compactUI
+ 	go func() {
+ 		defer close(task.done)
+ 		defer cancel()
+@@ -35,7 +36,11 @@ func (m *Model) startMarkdownLayout(sources map[int]sourceLayout) {
+ 				return
+ 			}
+ 			source := sources[index]
+-			source.Rendered = source.Block.render(task.width, task.style)
++			if compact && source.Block.ImageCount == 0 {
++				source.layoutReply(task.width, task.style)
++			} else {
++				source.Rendered = source.Block.render(task.width, task.style)
++			}
+ 			source.Width, source.Style = task.width, task.style
+ 			task.result[index] = source
+ 		}
+diff --git a/internal/tui/model.go b/internal/tui/model.go
+index e3602b4..c6ac55b 100644
+--- a/internal/tui/model.go
++++ b/internal/tui/model.go
+@@ -32,6 +32,8 @@ type Controller = app.Controller
+ // between the Program and the approval hook that needs to Send into it
+ // (see internal/agentio.Sender and cmd/hand/main.go).
+ type Model struct {
++	compactUI           bool
++	mobile              mobileState
+ 	reportedStatus      string
+ 	sessionAutoApproval bool
+ 	mouseDisabled       bool
+@@ -177,12 +179,23 @@ func newPresentationModel(workspace string) *Model {
+ 	ta.ShowLineNumbers = false
+ 	ta.SetWidth(78) // 80 minus the 1-column border on each side (see View/resize)
+ 	ta.SetHeight(3)
++	compact := os.Getenv("SAUSH_COMPACT") == "1"
++	if compact {
++		ta.Prompt = "› "
++		ta.Placeholder = " Ask Hand…"
++		ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
++		ta.FocusedStyle.Prompt = userLineStyle
++		ta.FocusedStyle.Placeholder = statusIdleStyle
++		ta.SetWidth(80)
++		ta.SetHeight(1)
++	}
+ 	ta.Focus()
+ 
+ 	vp := transcriptViewport{Width: 80, Height: 20}
+ 	sp := spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(spinnerStyle))
+ 
+ 	return &Model{
++		compactUI:     compact,
+ 		identity:      agentio.RunIdentity{SessionID: "tui-" + rand.Text()},
+ 		workspace:     workspace,
+ 		textarea:      ta,
+@@ -222,6 +235,11 @@ func (m *Model) BindProgram(p *tea.Program) {
+ // the banner sits above any resumed conversation.
+ func (m *Model) SetBanner(version, model, workspace string) {
+ 	m.setModel(model)
++	if m.compactUI {
++		m.workspace = workspace
++		m.refreshViewport()
++		return
++	}
+ 	m.prependSourceBlocks([]TranscriptBlock{
+ 		{Kind: "notice", Text: "Hand " + version, Tone: "userLineStyle"},
+ 		{Kind: "notice", Text: model, Tone: "statusIdleStyle"},
+@@ -286,6 +304,13 @@ func (m *Model) reportStatus() {
+ 			state = "Failed"
+ 		}
+ 	}
++	if m.compactUI {
++		info := fmt.Sprintf("%d,%t,%t", m.textarea.Height()+m.bottomHeight(), !m.viewport.AtBottom() && m.bottomHeight() == 0, m.mobileReady())
++		if info != m.mobile.reported {
++			m.mobile.reported = info
++			fmt.Fprintf(os.Stderr, "\x1b]777;saush-hand=%s\x07", info)
++		}
++	}
+ 	if state != m.reportedStatus {
+ 		m.reportedStatus = state
+ 		fmt.Fprintf(os.Stderr, "\x1b]777;saush-status=%s\x07", state)
+@@ -294,6 +319,12 @@ func (m *Model) reportStatus() {
+ 
+ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 	defer m.reportStatus()
++	if m.compactUI {
++		switch msg.(type) {
++		case tea.KeyMsg, referenceCompletionMsg, tea.MouseMsg:
++			defer m.fitComposer()
++		}
++	}
+ 	switch msg := msg.(type) {
+ 	case permissionCommandDone:
+ 		return m, m.finishPermissionCommand(msg)
+@@ -415,6 +446,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 	case tea.MouseMsg:
+ 		return m.handleMouse(msg)
+ 	case tea.KeyMsg:
++		if m.compactUI {
++			switch msg.Type {
++			case tea.KeyF13, tea.KeyF14, tea.KeyF15, tea.KeyF16, tea.KeyF17, tea.KeyF18, tea.KeyF19:
++				return m, m.mobileAction(msg.Type)
++			}
++			m.mobile.history = 0
++		}
++		if m.compactUI && !msg.Paste && msg.String() == "/" && m.textarea.Value() == "" {
++			m.suggestIndex = 0
++		}
+ 		if msg.Type == tea.KeyEsc && (m.running || m.compacting || m.goalChecking) {
+ 			m.closeOutputView()
+ 			m.dismissApproval()
+@@ -575,6 +616,18 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+ 	// input (leaving room to type arguments), enter runs it directly, and
+ 	// esc dismisses it — all instead of their normal textarea behavior.
+ 	if suggestions := m.commandSuggestions(); len(suggestions) > 0 {
++		if m.compactUI && m.mobile.files != nil {
++			switch msg.String() {
++			case "enter", "tab":
++				return m, m.pickMobile(m.suggestIndex)
++			case "esc":
++				m.mobile.files = nil
++				return m, nil
++			case "up", "down", "ctrl+p", "ctrl+n":
++			default:
++				m.mobile.files = nil
++			}
++		}
+ 		switch msg.String() {
+ 		case "up", "ctrl+p":
+ 			m.suggestIndex--
+@@ -589,6 +642,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+ 			m.completeSuggestion(suggestions)
+ 			return m, nil
+ 		case "enter":
++			if m.compactUI && m.textarea.Value() == "/" {
++				return m, m.pickMobile(m.suggestIndex)
++			}
+ 			if m.suggestIndex < 0 || m.suggestIndex >= len(suggestions) {
+ 				m.suggestIndex = 0
+ 			}
+@@ -647,6 +703,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+ 				m.textarea.Reset()
+ 				return m, m.handleCommand(text)
+ 			}
++			if m.compactUI && text != "" && !isCommand(text) {
++				return m, m.queueDraft(text)
++			}
+ 			return m, nil
+ 		}
+ 		text := strings.TrimSpace(m.textarea.Value())
+@@ -743,8 +802,16 @@ func (m *Model) refreshViewport() {
+ 	// Cached layouts retain completed history while only the growing stream
+ 	// block is rewrapped. The viewport renders visible rows on demand.
+ 	m.viewport.Width = m.termWidth
+-	m.viewport.SetBlocks(m.transcript, m.streamBuf.String())
++	if m.compactUI {
++		m.projectMobile()
++		m.fitComposer()
++		if stickToBottom {
++			m.viewport.GotoBottom()
++		}
++		return
++	}
+ 
++	m.viewport.SetBlocks(m.transcript, m.streamBuf.String())
+ 	// inputHeight is the textarea's own rows; borderRows accounts for the
+ 	// rounded border View() draws around it (1 row top + 1 bottom).
+ 	// bottomHeight is the status line when idle, or the whole approval
+@@ -778,7 +845,11 @@ func wrapToWidth(s string, width int) string {
+ func (m *Model) resize(width, height int) {
+ 	m.termWidth = width
+ 	m.termHeight = height
+-	m.textarea.SetWidth(width - 2) // border consumes 1 column each side
++	if m.compactUI {
++		m.textarea.SetWidth(max(3, width))
++	} else {
++		m.textarea.SetWidth(width - 2)
++	}
+ 	m.refreshViewport()
+ }
+ 
+@@ -789,7 +860,10 @@ func (m *Model) bottomHeight() int {
+ 		return strings.Count(m.approvalPanel(), "\n") + 1
+ 	}
+ 	if suggestions := m.commandSuggestions(); len(suggestions) > 0 {
+-		return len(suggestions)
++		return m.suggestionRows(len(suggestions)) * m.menuStride()
++	}
++	if m.compactUI {
++		return 0
+ 	}
+ 	return strings.Count(wrapToWidth(m.statusLine(), m.termWidth), "\n") + 1
+ }
+@@ -806,6 +880,9 @@ func (m *Model) bottomHeight() int {
+ // lipgloss's reset-on-render would otherwise cancel a differently-styled
+ // inner segment's color for everything after it.
+ func (m *Model) statusLine() string {
++	if m.compactUI {
++		return m.compactStatus()
++	}
+ 	left := statusIdleStyle.Render("ready")
+ 	if m.compacting {
+ 		label := " summarising..."
+@@ -971,14 +1048,21 @@ func (m *Model) View() string {
+ 	if m.outputView != nil {
+ 		return m.outputView.view()
+ 	}
+-	bottom := wrapToWidth(m.statusLine(), m.termWidth)
+-	switch {
+-	case m.pending != nil:
++	bottom := ""
++	if m.pending != nil {
+ 		bottom = m.approvalPanel()
+-	default:
+-		if suggestions := m.commandSuggestions(); len(suggestions) > 0 {
+-			bottom = m.renderSuggestions(suggestions)
++	} else if suggestions := m.commandSuggestions(); len(suggestions) > 0 {
++		bottom = m.renderSuggestions(suggestions)
++	}
++	if m.compactUI {
++		parts := []string{m.compactStatus(), m.viewport.View(), m.mobileDivider(), m.textarea.View()}
++		if bottom != "" {
++			parts = append(parts, bottom)
+ 		}
++		return strings.Join(parts, "\n")
++	}
++	if bottom == "" {
++		bottom = wrapToWidth(m.statusLine(), m.termWidth)
+ 	}
+ 	separator := toolCallStyle.Render(strings.Repeat("─", max(1, m.termWidth)))
+ 	return m.viewport.View() + "\n" + separator + "\n" + bottom + "\n\n" + inputBorderStyle.Render(m.textarea.View())
+@@ -1022,6 +1106,15 @@ func (m *Model) finishGoal(outcome agentio.RunOutcome) {
+ 	m.goalActive = false
+ 	outcome.Iterations = m.goalIteration
+ 	m.lastOutcome = &outcome
++	if m.compactUI {
++		if outcome.Status != agentio.Completed {
++			m.appendNotice(outcome.UserMessage(), "errorLineStyle")
++		} else if outcome.Verified {
++			m.appendNotice("✓ Checks passed", "approvedStyle")
++		}
++		m.refreshViewport()
++		return
++	}
+ 	line := "[result] " + outcome.UserMessage()
+ 	m.appendSourceBlock(TranscriptBlock{Kind: "status", Text: line})
+ 	if m.service != nil {
+diff --git a/internal/tui/mouse.go b/internal/tui/mouse.go
+index 0da6874..7fd9e51 100644
+--- a/internal/tui/mouse.go
++++ b/internal/tui/mouse.go
+@@ -14,6 +14,19 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+ 	if m.mouseDisabled || m.editorActive || m.profilePicker != nil {
+ 		return m, nil
+ 	}
++	if m.compactUI && m.mobileReady() {
++		if msg.Action == tea.MouseActionPress && msg.Ctrl && msg.Button == tea.MouseButtonLeft {
++			return m, m.mobileTap(msg.X, msg.Y, msg.Alt)
++		}
++		if n := len(m.commandSuggestions()); n > 0 && (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) {
++			step := 1
++			if msg.Button == tea.MouseButtonWheelUp {
++				step = -1
++			}
++			m.suggestIndex = max(0, min(n-1, m.suggestIndex+step))
++			return m, nil
++		}
++	}
+ 	// Clicks and drags must never type text, submit a prompt or grant approval.
+ 	if msg.Button != tea.MouseButtonWheelUp && msg.Button != tea.MouseButtonWheelDown {
+ 		return m, nil
+@@ -23,7 +36,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+ 		m.outputView.viewport, cmd = m.outputView.viewport.Update(msg)
+ 		return m, cmd
+ 	}
+-	const rows = 3
++	rows := 3
++	if m.compactUI {
++		rows = 1
++	}
+ 	if msg.Button == tea.MouseButtonWheelUp {
+ 		m.viewport.YOffset = max(0, m.viewport.YOffset-rows)
+ 	} else {
+diff --git a/internal/tui/queued_input_test.go b/internal/tui/queued_input_test.go
+index c947988..b904118 100644
+--- a/internal/tui/queued_input_test.go
++++ b/internal/tui/queued_input_test.go
+@@ -6,6 +6,7 @@ import (
+ 	"github.com/sausheong/hand/internal/agentio"
+ 	"github.com/sausheong/hand/internal/app"
+ 	"testing"
++	"time"
+ )
+ 
+ func TestQueuedFollowupTUIEditsAndDispatchesAfterCompletion(t *testing.T) {
+@@ -59,11 +60,13 @@ func TestQueueTypingDoesNotAnswerApproval(t *testing.T) {
+ }
+ 
+ func TestCancelledRunRetainsFollowupForExplicitRun(t *testing.T) {
++	started := make(chan struct{})
+ 	calls := 0
+ 	backend := applicationBackend{run: func(ctx context.Context, _ string) (<-chan app.BackendEvent, error) {
+ 		calls++
+ 		ch := make(chan app.BackendEvent, 1)
+ 		if calls == 1 {
++			close(started)
+ 			go func() { <-ctx.Done(); close(ch) }()
+ 		} else {
+ 			ch <- app.BackendEvent{Done: true}
+@@ -73,6 +76,13 @@ func TestCancelledRunRetainsFollowupForExplicitRun(t *testing.T) {
+ 	}}
+ 	m := applicationModel(t, app.New(backend, app.Options{MaxIterations: 1}), t.TempDir())
+ 	cmd := m.startRun("cancel me")
++	// If cancellation wins the dispatch race, the retry becomes the
++	// first backend call and waits forever for another cancellation.
++	select {
++	case <-started:
++	case <-time.After(3 * time.Second):
++		t.Fatal("first run did not reach backend")
++	}
+ 	m.handleCommand("/followup keep me")
+ 	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlC})
+ 	driveApplication(t, m, cmd)
+diff --git a/internal/tui/saush_compact.go b/internal/tui/saush_compact.go
+new file mode 100644
+index 0000000..76ad9a6
+--- /dev/null
++++ b/internal/tui/saush_compact.go
+@@ -0,0 +1,42 @@
++package tui
++
++import (
++	"strings"
++
++	"github.com/charmbracelet/x/ansi"
++)
++
++func compactLine(s string, width int) string {
++	return ansi.Truncate(strings.TrimSpace(strings.NewReplacer("\n", " ", "\t", "  ").Replace(sanitizeForTerminal(s))), max(1, width), "…")
++}
++
++// Only the preview is abbreviated. /output still uses the original capture.
++func (m *Model) renderBlock(b TranscriptBlock) string {
++	if m.compactUI {
++		switch b.Kind {
++		case "user":
++			if b.ImageCount == 0 {
++				return userLineStyle.Render("› " + sanitizeForTerminal(b.Text))
++			}
++		case "tool_call":
++			label := b.Text
++			if label == "bash" {
++				label = "$"
++			}
++			detail := "…"
++			if !b.Truncated {
++				detail = summarizeToolCall(b.Text, []byte(b.Detail))
++			}
++			return toolCallStyle.Render(compactLine(label+" "+detail, m.termWidth))
++		case "tool_result":
++			if b.Detail == "" && !b.Truncated && b.ImageCount == 0 {
++				line, more, _ := strings.Cut(strings.TrimSpace(b.Text), "\n")
++				if more != "" {
++					line += " …"
++				}
++				return toolOKStyle.Render("✓ ") + toolCallStyle.Render(compactLine(line, m.termWidth-2))
++			}
++		}
++	}
++	return b.render(m.termWidth, m.markdownStyle)
++}
+diff --git a/internal/tui/saush_compact_test.go b/internal/tui/saush_compact_test.go
+new file mode 100644
+index 0000000..769656f
+--- /dev/null
++++ b/internal/tui/saush_compact_test.go
+@@ -0,0 +1,60 @@
++package tui
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/charmbracelet/lipgloss"
++	"github.com/charmbracelet/x/ansi"
++)
++
++func TestSaushCompactLayout(t *testing.T) {
++	t.Setenv("SAUSH_COMPACT", "1")
++	m := newPresentationModel("/root/project")
++	m.SetSessionAutoApproval(true)
++	m.SetBanner("v0.3.4", "provider/gpt-very-long-model", "/root/project")
++	for _, width := range []int{32, 57, 80} {
++		m.resize(width, 14)
++		view := m.View()
++		plain := ansi.Strip(view)
++		if lipgloss.Width(view) > width || lipgloss.Height(view) != 14 || !strings.Contains(plain, "~/project") || !strings.Contains(plain, " Auto") || !strings.Contains(plain, "Ask Hand") || strings.Contains(plain, "Ctrl+G") {
++			t.Fatalf("%dx%d: %q", lipgloss.Width(view), lipgloss.Height(view), plain)
++		}
++		m.textarea.SetValue(strings.Repeat("a", width*4))
++		m.refreshViewport()
++		if m.textarea.Height() != 5 || lipgloss.Height(m.View()) != 14 {
++			t.Fatal("composer failed to grow", m.textarea.Height())
++		}
++		m.textarea.SetValue("/")
++		m.fitComposer()
++		cmds := m.commandSuggestions()
++		m.suggestIndex = len(cmds) - 1
++		if m.bottomHeight() != 8 || !strings.Contains(ansi.Strip(m.View()), "› "+cmds[m.suggestIndex].name) || lipgloss.Height(m.View()) != 14 {
++			t.Fatal(ansi.Strip(m.View()))
++		}
++		m.textarea.Reset()
++		m.fitComposer()
++	}
++	m.SetSessionAutoApproval(false)
++	if strings.Contains(ansi.Strip(m.View()), " Auto") {
++		t.Fatal("incorrect approval indicator")
++	}
++}
++
++func TestSaushCompactTools(t *testing.T) {
++	t.Setenv("SAUSH_COMPACT", "1")
++	m := newPresentationModel("/root/project")
++	m.resize(32, 14)
++	for _, tc := range []struct {
++		b    TranscriptBlock
++		want string
++	}{
++		{TranscriptBlock{Kind: "tool_call", Text: "bash", Detail: `{"command":"echo 'a  b'"}`}, "$ echo 'a  b'"},
++		{TranscriptBlock{Kind: "tool_result", Text: "aarch64\nmore"}, "✓ aarch64 …"},
++		{TranscriptBlock{Kind: "tool_result", Detail: "permission denied"}, "permission denied"},
++	} {
++		if result := ansi.Strip(m.renderBlock(tc.b)); !strings.Contains(result, tc.want) {
++			t.Errorf("got %q want %q", result, tc.want)
++		}
++	}
++}
+diff --git a/internal/tui/saush_mobile.go b/internal/tui/saush_mobile.go
+new file mode 100644
+index 0000000..73ed8ef
+--- /dev/null
++++ b/internal/tui/saush_mobile.go
+@@ -0,0 +1,316 @@
++package tui
++
++import (
++	"encoding/base64"
++	"fmt"
++	"os"
++	"sort"
++	"strings"
++	"time"
++
++	tea "github.com/charmbracelet/bubbletea"
++	"github.com/charmbracelet/lipgloss"
++	"github.com/charmbracelet/x/ansi"
++	"github.com/sausheong/hand/internal/app"
++)
++
++type mobileState struct {
++	expanded        map[int]bool
++	rows            []mobileRow
++	files           *referenceCompletionMsg
++	history         int
++	draft, reported string
++}
++type mobileRow struct {
++	index int
++	tool  bool
++	code  string
++}
++
++func (m *Model) mobileReady() bool {
++	return m.pending == nil && m.extensionQuestion == nil && m.profilePicker == nil && m.outputView == nil && !m.editorActive && !m.sessionChanging && !m.profileChanging
++}
++
++func (m *Model) fitComposer() {
++	stick := m.viewport.AtBottom()
++	rows := max(1, min(5, m.termHeight-3, m.textarea.LineCount()+max(1, m.textarea.LineInfo().Height)-1))
++	if rows != m.textarea.Height() {
++		m.textarea.SetHeight(rows)
++	}
++	m.viewport.Height = max(1, m.termHeight-rows-m.bottomHeight()-2)
++	if stick {
++		m.viewport.GotoBottom()
++	} else {
++		m.viewport.YOffset = min(m.viewport.YOffset, m.viewport.maxOffset())
++	}
++}
++
++func (m *Model) compactStatus() string {
++	width := max(1, m.termWidth)
++	path := m.workspace
++	if strings.HasPrefix(path, "/root/") {
++		path = "~/" + path[6:]
++	}
++	model := m.model
++	if i := strings.IndexByte(model, '/'); i >= 0 {
++		model = model[i+1:]
++	}
++	badge := ""
++	if m.skippingApprovals() {
++		badge = statusAlertStyle.Render(" Auto")
++	}
++	if m.lastRequestUsage != nil && m.contextWindow > 0 {
++		ratio := float64(contextTokens(m.lastRequestUsage)) / float64(m.contextWindow)
++		if ratio >= 0.8 {
++			badge = statusAlertStyle.Render(fmt.Sprintf(" %.0f%%", 100*ratio)) + badge
++		}
++	}
++	free := width - lipgloss.Width(badge)
++	if free < 5 {
++		return ansi.Truncate(badge, width, "…")
++	}
++	right := statusIdleStyle.Render(compactLine(model, free/2)) + badge
++	left := userLineStyle.Render(compactLine(path, width-lipgloss.Width(right)-1))
++	return left + strings.Repeat(" ", max(1, width-lipgloss.Width(left)-lipgloss.Width(right))) + right
++}
++
++func (m *Model) mobileDivider() string {
++	w := max(1, m.termWidth)
++	label := ""
++	switch {
++	case m.compacting:
++		label = "Summarising"
++	case m.goalChecking:
++		label = "Checking"
++	case m.running:
++		label = "Working"
++		if n := len(m.transcript); n > 0 && m.sourceBlocks[n-1].Block.Kind == "tool_call" {
++			switch m.sourceBlocks[n-1].Block.Text {
++			case "bash":
++				label = "Running command"
++			case "read_file":
++				label = "Reading file"
++			case "search":
++				label = "Searching"
++			case "edit_file", "write_file":
++				label = "Editing file"
++			}
++		}
++		label += " " + formatDuration(time.Since(m.turnStart))
++	}
++	if label != "" {
++		label = m.spinner.View() + label + " "
++	}
++
++	label = ansi.Truncate(label, w, "…")
++	return toolCallStyle.Render(label + strings.Repeat("─", max(0, w-lipgloss.Width(label))))
++}
++
++var phoneCommands = []commandDef{
++	{"/new", "New conversation"}, {"/resume", "Resume conversation"}, {"/model", "Change model"},
++	{"/changes", "View changes"}, {"/compact", "Compact context"}, {"/clear", "Clear screen"},
++	{"/exit", "Exit Hand"}, {"/output", "Tool output"}, {"/usage", "Usage"}, {"/saush", "Saush help"},
++}
++
++func (m *Model) mobileSuggestions() []commandDef {
++	if f := m.mobile.files; f != nil && f.text == m.textarea.Value() {
++		out := make([]commandDef, 0, len(f.result.Candidates))
++		for _, c := range f.result.Candidates {
++			out = append(out, commandDef{c, ""})
++		}
++		return out
++	}
++	s := m.textarea.Value()
++	if !strings.HasPrefix(s, "/") || strings.ContainsAny(s, " \n\t") {
++		return nil
++	}
++	q := strings.ToLower(s[1:])
++	var matches, other []commandDef
++	seen := map[string]bool{}
++	for _, defs := range [][]commandDef{phoneCommands, commandDefs} {
++		for _, c := range defs {
++			if seen[c.name] {
++				continue
++			}
++			seen[c.name] = true
++			if strings.HasPrefix(c.name[1:], q) {
++				matches = append(matches, c)
++			} else if strings.Contains(strings.ToLower(c.name+" "+c.desc), q) {
++				other = append(other, c)
++			}
++		}
++	}
++	return append(matches, other...)
++}
++func (m *Model) menuStride() int {
++	if m.compactUI && m.termHeight >= 13 {
++		return 2
++	}
++	return 1
++}
++func (m *Model) suggestionRows(n int) int {
++	if !m.compactUI {
++		return n
++	}
++	return min(n, 7, max(1, (m.termHeight-m.textarea.Height()-4)/m.menuStride()))
++}
++func (m *Model) pickMobile(i int) tea.Cmd {
++	choices := m.commandSuggestions()
++	if i < 0 || i >= len(choices) {
++		return nil
++	}
++	name := choices[i].name
++	m.suggestIndex = 0
++	if f := m.mobile.files; f != nil {
++		m.mobile.files = nil
++		if f.text != m.textarea.Value() || m.inputCursor() != f.cursor || f.workspace != m.workspace {
++			return nil
++		}
++		dir := strings.HasSuffix(name, "/")
++		if !dir {
++			name += " "
++		}
++		m.insertCandidate(*f, name)
++		if dir {
++			return m.completeReference()
++		}
++	} else {
++		m.textarea.SetValue(name + " ")
++	}
++	return nil
++}
++
++func (m *Model) queueDraft(text string) tea.Cmd {
++	if m.service == nil {
++		return nil
++	}
++	if _, err := m.service.EnqueueInput(app.FollowupQueue, text); err != nil {
++		m.queueMessage(err.Error())
++		return nil
++	}
++	m.textarea.Reset()
++	m.queueMessage("Queued follow-up")
++	return nil
++}
++
++// Dedicated function keys keep toolbar actions separate from pasted text.
++// A late Stop must never turn into Ctrl+C at an idle prompt.
++func (m *Model) mobileAction(key tea.KeyType) tea.Cmd {
++	if key == tea.KeyF18 {
++		if (m.running || m.compacting || m.goalChecking) && m.outputView == nil && m.profilePicker == nil && !m.editorActive {
++			_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
++			return cmd
++		}
++		return nil
++	}
++	if !m.mobileReady() {
++		return nil
++	}
++	switch key {
++	case tea.KeyF19:
++		m.viewport.GotoBottom()
++	case tea.KeyF17:
++		if m.running || m.compacting || m.goalChecking {
++			return nil
++		}
++		_, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
++		return cmd
++	case tea.KeyF13, tea.KeyF15:
++		if m.running || m.compacting {
++			return nil
++		}
++		if m.mobile.files != nil {
++			m.mobile.files = nil
++			return nil
++		}
++		before := m.textarea.Value()[:m.inputCursor()]
++		if !strings.HasPrefix(lastWord(before), "@") {
++			if before != "" && !strings.HasSuffix(before, " ") && !strings.HasSuffix(before, "\n") {
++				m.textarea.InsertString(" ")
++			}
++			m.textarea.InsertString("@")
++		}
++		if key == tea.KeyF13 {
++			return m.completeReference()
++		}
++	case tea.KeyF14:
++		if m.running {
++			return nil
++		}
++		if m.textarea.Value() == "/" {
++			m.textarea.Reset()
++		} else if m.textarea.Value() == "" {
++			m.textarea.SetValue("/")
++			m.suggestIndex = 0
++		} else {
++			m.textarea.InsertString("/")
++		}
++	case tea.KeyF16:
++		if m.mobile.history == 0 {
++			m.mobile.draft = m.textarea.Value()
++			m.mobile.history = len(m.transcript) + 1
++		}
++		for m.mobile.history > 1 {
++			m.mobile.history--
++			b := m.sourceBlocks[m.mobile.history-1].Block
++			if b.Kind == "user" {
++				m.textarea.SetValue(b.Text)
++				return nil
++			}
++		}
++		m.textarea.SetValue(m.mobile.draft)
++		m.mobile.history = 0
++	}
++	return nil
++}
++func lastWord(s string) string { return s[strings.LastIndexAny(s, " \n\t")+1:] }
++
++func (m *Model) mobileTap(x, y int, hold bool) tea.Cmd {
++	if y == 0 {
++		if !hold && x >= m.termWidth/2 && !m.running && m.textarea.Value() == "" {
++			m.textarea.SetValue("/model ")
++		}
++		return nil
++	}
++	if y > m.viewport.Height {
++		if hold {
++			return nil
++		}
++		if y == m.viewport.Height+1 {
++			m.viewport.GotoBottom()
++			return nil
++		}
++		top := m.viewport.Height + 2 + m.textarea.Height()
++		if y >= top {
++			n := len(m.commandSuggestions())
++			start := max(0, m.suggestIndex-m.suggestionRows(n)+1)
++			return m.pickMobile(start + (y-top)/m.menuStride())
++		}
++		return nil
++	}
++	row := y - 1 + m.viewport.YOffset
++	i := sort.Search(len(m.viewport.ends), func(i int) bool { return m.viewport.ends[i] > row })
++	if i >= len(m.mobile.rows) {
++		return nil
++	}
++	r := m.mobile.rows[i]
++	if r.tool && !hold {
++		if m.mobile.expanded == nil {
++			m.mobile.expanded = map[int]bool{}
++		}
++		m.mobile.expanded[r.index] = !m.mobile.expanded[r.index]
++		offset := m.viewport.YOffset
++		m.refreshViewport()
++		m.viewport.YOffset = min(offset, m.viewport.maxOffset())
++		return nil
++	}
++	b := m.sourceBlocks[r.index].Block
++	text := r.code
++	if hold && (b.Kind == "assistant" || b.Kind == "user") {
++		text = b.Text
++	}
++	if text != "" && len(text) <= 256<<10 && os.Getenv("SAUSH_REPORT_STATUS") == "1" {
++		fmt.Fprintf(os.Stderr, "\x1b]777;saush-copy=%s\x07", base64.StdEncoding.EncodeToString([]byte(text)))
++	}
++	return nil
++}
+diff --git a/internal/tui/saush_mobile_test.go b/internal/tui/saush_mobile_test.go
+new file mode 100644
+index 0000000..747058e
+--- /dev/null
++++ b/internal/tui/saush_mobile_test.go
+@@ -0,0 +1,126 @@
++package tui
++
++import (
++	"context"
++	tea "github.com/charmbracelet/bubbletea"
++	"github.com/charmbracelet/x/ansi"
++	"github.com/sausheong/hand/internal/app"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestSaushMobileProjection(t *testing.T) {
++	t.Setenv("SAUSH_COMPACT", "1")
++	m := newPresentationModel("/root/project")
++	m.resize(38, 22)
++	m.appendSourceBlock(TranscriptBlock{Kind: "user", Text: "show system"})
++	for range 3 {
++		m.appendSourceBlock(TranscriptBlock{Kind: "tool_call", Text: "bash", Detail: "{\"command\":\"uname -m\"}"})
++		m.appendSourceBlock(TranscriptBlock{Kind: "tool_result", Text: "aarch64"})
++	}
++	m.appendSourceBlock(TranscriptBlock{Kind: "assistant", Text: "Hello\n\n```sh\nuname -m\n```\nDone"})
++	m.refreshViewport()
++	view := ansi.Strip(m.View())
++	if !strings.Contains(view, "Ran 3 commands") || strings.Contains(view, "aarch64") || !strings.Contains(view, "sh · Copy") || len(m.transcript) != 8 {
++		t.Fatal(view)
++	}
++	if m.mobile.rows[len(m.mobile.rows)-3].code != "uname -m\n" {
++		t.Fatal(m.mobile.rows)
++	}
++	tap := tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, Ctrl: true, Y: 3}
++	m.Update(tap)
++	if strings.Count(ansi.Strip(m.View()), "aarch64") != 3 {
++		t.Fatal(m.View())
++	}
++	m.Update(tap)
++	m.appendSourceBlock(TranscriptBlock{Kind: "tool_call", Text: "bash"})
++	m.appendSourceBlock(TranscriptBlock{Kind: "tool_result", Detail: "command failed"})
++	m.refreshViewport()
++	if !strings.Contains(ansi.Strip(m.View()), "command failed") {
++		t.Fatal(m.View())
++	}
++	m.textarea.SetValue("draft")
++	m.mobileAction(tea.KeyF16)
++	if m.textarea.Value() != "show system" {
++		t.Fatal(m.textarea.Value())
++	}
++	m.mobileAction(tea.KeyF16)
++	if m.textarea.Value() != "draft" {
++		t.Fatal(m.textarea.Value())
++	}
++	for range 30 {
++		m.appendNotice("line", "toolCallStyle")
++	}
++	m.refreshViewport()
++	m.handleMouse(tea.MouseMsg{Button: tea.MouseButtonWheelUp})
++	offset := m.viewport.YOffset
++	m.appendNotice("more", "toolCallStyle")
++	m.refreshViewport()
++	if m.viewport.AtBottom() || offset != m.viewport.YOffset {
++		t.Error("lost reading position")
++	}
++	m.mobileAction(tea.KeyF19)
++	if !m.viewport.AtBottom() {
++		t.Error("latest")
++	}
++}
++func TestSaushMobileActions(t *testing.T) {
++	t.Setenv("SAUSH_COMPACT", "1")
++	dir := t.TempDir()
++	if err := os.WriteFile(filepath.Join(dir, "a file.txt"), []byte("hello"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	m := newPresentationModel(dir)
++	m.resize(40, 25)
++	m.Update(tea.KeyMsg{Type: tea.KeyF14})
++	if m.commandSuggestions()[0].name != "/new" {
++		t.Fatal("commands")
++	}
++	m.mobileTap(1, m.viewport.Height+2+m.textarea.Height()+4, false)
++	if m.textarea.Value() != "/model " {
++		t.Fatal(m.textarea.Value())
++	}
++	m.textarea.Reset()
++	m.mobileTap(39, 0, false)
++	if m.textarea.Value() != "/model " {
++		t.Fatal("header")
++	}
++	m.textarea.Reset()
++	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyF13})
++	m.Update(cmd())
++	if len(m.commandSuggestions()) != 1 {
++		t.Fatal("file completion", m.View())
++	}
++	m.pickMobile(0)
++	if m.textarea.Value() != "@\"a file.txt\" " {
++		t.Fatal(m.textarea.Value())
++	}
++	m.textarea.Reset()
++	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("one\ntwo"), Paste: true})
++	if m.textarea.Value() != "one\ntwo" || m.textarea.Height() != 2 {
++		t.Fatal(m.View())
++	}
++	if m.mobileAction(tea.KeyF18) != nil {
++		t.Fatal("late stop quit")
++	}
++}
++
++func TestSaushMobileQueue(t *testing.T) {
++	t.Setenv("SAUSH_COMPACT", "1")
++	m := applicationModel(t, app.New(nil, app.Options{}), t.TempDir())
++	m.running = true
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	m.cancel = cancel
++	m.textarea.SetValue("after this")
++	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
++	if len(m.service.QueuedInputs()) != 1 || m.textarea.Value() != "" {
++		t.Fatal("follow-up lost")
++	}
++	m.mobileAction(tea.KeyF18)
++	if ctx.Err() == nil {
++		t.Fatal("stop missed")
++	}
++}
+diff --git a/internal/tui/saush_projection.go b/internal/tui/saush_projection.go
+new file mode 100644
+index 0000000..5d917cc
+--- /dev/null
++++ b/internal/tui/saush_projection.go
+@@ -0,0 +1,130 @@
++package tui
++
++import (
++	"fmt"
++	"regexp"
++	"strings"
++
++	"github.com/charmbracelet/glamour"
++	"github.com/charmbracelet/glamour/styles"
++)
++
++type mobilePart struct{ display, code string }
++
++var mobileFence = regexp.MustCompile("(?ms)^```([^`\\n]*)\\n(.*?)^```[ \\t]*\\r?$")
++
++// Keep code separate from its visual wrapping so a tap copies the original.
++func (s *sourceLayout) layoutReply(width int, style string) {
++	raw := s.Block.Text
++	s.parts = nil
++	var all []string
++	add := func(display, code string) {
++		if display == "" {
++			return
++		}
++		s.parts = append(s.parts, mobilePart{display, code})
++		all = append(all, display)
++	}
++	// Reuse a renderer across chunks of one reply. Copy the style so a
++	// background resize cannot change another session's margins.
++	var renderer *glamour.TermRenderer
++	if base := styles.DefaultStyles[safeMarkdownStyle(style)]; base != nil {
++		palette := *base
++		palette.Document.Margin = new(uint)
++		renderer, _ = glamour.NewTermRenderer(glamour.WithStyles(palette), glamour.WithWordWrap(max(minMarkdownWidth, width)), glamour.WithPreservedNewLines())
++	}
++	prose := func(text string) {
++		if strings.TrimSpace(text) == "" {
++			return
++		}
++		display := sanitizeForTerminal(text)
++		if renderer != nil {
++			if rendered, err := renderer.Render(display); err == nil {
++				display = rendered
++			}
++		}
++		add(strings.Trim(display, "\n"), "")
++	}
++	offset := 0
++	for _, loc := range mobileFence.FindAllStringSubmatchIndex(raw, 64) {
++		prose(raw[offset:loc[0]])
++		code := raw[loc[4]:loc[5]]
++		lang := strings.TrimSpace(raw[loc[2]:loc[3]])
++		if lang == "" {
++			lang = "Code"
++		}
++		label := compactLine(lang+" · Copy", width)
++		add(toolCallStyle.Render(label)+"\n"+strings.TrimSuffix(sanitizeForTerminal(code), "\n"), code)
++		offset = loc[1]
++	}
++	prose(raw[offset:])
++	s.Rendered = strings.Join(all, "\n")
++}
++
++// Project the immutable transcript into visible rows. Retain all source
++// indices for /output, history, resize, and tool events that arrive late.
++func (m *Model) projectMobile() {
++	rows := m.mobile.rows[:0]
++	clear(m.mobile.rows)
++	lines := make([]string, 0, len(m.transcript))
++	add := func(text string, row mobileRow) { lines = append(lines, text); rows = append(rows, row) }
++	for i := 0; i < len(m.transcript); {
++		src := m.sourceBlocks[i]
++		kind := src.Block.Kind
++		if kind == "tool_call" || kind == "tool_result" {
++			j, calls, results := i, 0, 0
++			failed, bash := false, true
++			for j < len(m.transcript) {
++				b := m.sourceBlocks[j].Block
++				if b.Kind == "tool_call" {
++					calls++
++					bash = bash && b.Text == "bash"
++				} else if b.Kind == "tool_result" {
++					results++
++					failed = failed || b.Detail != "" || b.Truncated || b.ImageCount != 0
++				} else {
++					break
++				}
++				j++
++			}
++			if calls == results && calls > 0 && !failed {
++				name := "tool"
++				if bash {
++					name = "command"
++				}
++				if calls != 1 {
++					name += "s"
++				}
++				arrow := "›"
++				if m.mobile.expanded[i] {
++					arrow = "⌄"
++				}
++				add(toolOKStyle.Render("✓ ")+toolCallStyle.Render(compactLine(fmt.Sprintf("Ran %d %s  %s", calls, name, arrow), m.termWidth-2)), mobileRow{index: i, tool: true})
++				if !m.mobile.expanded[i] {
++					i = j
++					continue
++				}
++			}
++			for ; i < j; i++ {
++				add(m.transcript[i], mobileRow{index: i})
++			}
++			continue
++		}
++		if kind == "user" && (len(lines) > 0 || m.termHeight >= 20) {
++			add("", mobileRow{index: -1})
++		}
++		if len(src.parts) > 0 {
++			for k, part := range src.parts {
++				if k > 0 || (i > 0 && m.sourceBlocks[i-1].Block.Kind == "tool_result") {
++					add("", mobileRow{index: -1})
++				}
++				add(part.display, mobileRow{index: i, code: part.code})
++			}
++		} else {
++			add(m.transcript[i], mobileRow{index: i})
++		}
++		i++
++	}
++	m.mobile.rows = rows
++	m.viewport.SetBlocks(lines, m.streamBuf.String())
++}
+diff --git a/internal/tui/transcript_blocks.go b/internal/tui/transcript_blocks.go
+index 0d38c79..c9a1460 100644
+--- a/internal/tui/transcript_blocks.go
++++ b/internal/tui/transcript_blocks.go
+@@ -20,6 +20,7 @@ type TranscriptBlock struct {
+ 	Truncated                 bool
+ }
+ type sourceLayout struct {
++	parts           []mobilePart
+ 	Block           TranscriptBlock
+ 	Width           int
+ 	Style, Rendered string
+@@ -174,9 +175,14 @@ func (m *Model) appendSourceBlock(block TranscriptBlock) {
+ 	if m.sourceBlocks == nil {
+ 		m.sourceBlocks = make(map[int]sourceLayout)
+ 	}
+-	rendered := block.render(m.termWidth, m.markdownStyle)
+-	m.sourceBlocks[len(m.transcript)] = sourceLayout{Block: block, Width: m.termWidth, Style: m.markdownStyle, Rendered: rendered}
+-	m.transcript = append(m.transcript, rendered)
++	source := sourceLayout{Block: block, Width: m.termWidth, Style: m.markdownStyle}
++	if m.compactUI && block.Kind == "assistant" && block.ImageCount == 0 {
++		source.layoutReply(m.termWidth, m.markdownStyle)
++	} else {
++		source.Rendered = m.renderBlock(block)
++	}
++	m.sourceBlocks[len(m.transcript)] = source
++	m.transcript = append(m.transcript, source.Rendered)
+ }
+ func (m *Model) refreshSourceBlocks() {
+ 	pending := make(map[int]sourceLayout)
+@@ -208,7 +214,11 @@ func (m *Model) refreshSourceBlocks() {
+ 		if asynchronous && cached.Block.Kind == "assistant" {
+ 			continue
+ 		}
+-		cached.Rendered = cached.Block.render(m.termWidth, m.markdownStyle)
++		if m.compactUI && cached.Block.Kind == "assistant" && cached.Block.ImageCount == 0 {
++			cached.layoutReply(m.termWidth, m.markdownStyle)
++		} else {
++			cached.Rendered = m.renderBlock(cached.Block)
++		}
+ 		cached.Width = m.termWidth
+ 		cached.Style = m.markdownStyle
+ 		m.sourceBlocks[index] = cached
+@@ -217,7 +227,7 @@ func (m *Model) refreshSourceBlocks() {
+ }
+ 
+ func (m *Model) recordApproval(state string) {
+-	if m.pending == nil {
++	if m.pending == nil || (m.compactUI && (state == "pending" || state == "approved" || state == "always allowed")) {
+ 		return
+ 	}
+ 	m.appendSourceBlock(TranscriptBlock{Kind: "approval", State: state, ID: m.pendingApprovalID, Text: m.pending.Tool, Detail: string(m.pending.Input), Preview: m.pending.Preview})
+@@ -240,6 +250,9 @@ func (m *Model) clearTranscript() {
+ 	if m.markdownLayout != nil {
+ 		m.markdownLayout.cancel()
+ 	}
++	m.mobile.expanded = nil
++	m.mobile.files = nil
++	m.mobile.history = 0
+ 	m.transcript = nil
+ 	m.sourceBlocks = nil
+ }
+@@ -301,7 +314,7 @@ func (m *Model) updateToolCall(id, name, input string, truncated bool) {
+ 			}
+ 			source.Block.Text, source.Block.Detail, source.Block.Truncated = name, input, truncated
+ 			source.Width, source.Style = m.termWidth, m.markdownStyle
+-			source.Rendered = source.Block.render(source.Width, source.Style)
++			source.Rendered = m.renderBlock(source.Block)
+ 			m.sourceBlocks[i] = source
+ 			m.transcript[i] = source.Rendered
+ 			return

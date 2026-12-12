@@ -1,0 +1,100 @@
+diff --git a/internal/tui/model.go b/internal/tui/model.go
+index 2594c0d..e3602b4 100644
+--- a/internal/tui/model.go
++++ b/internal/tui/model.go
+@@ -5,6 +5,7 @@ import (
+ 	"crypto/rand"
+ 	"fmt"
+ 	"github.com/charmbracelet/x/ansi"
++	"os"
+ 	"strings"
+ 	"time"
+ 
+@@ -31,6 +32,7 @@ type Controller = app.Controller
+ // between the Program and the approval hook that needs to Send into it
+ // (see internal/agentio.Sender and cmd/hand/main.go).
+ type Model struct {
++	reportedStatus      string
+ 	sessionAutoApproval bool
+ 	mouseDisabled       bool
+ 	permissionTask      *permissionTask
+@@ -267,7 +269,31 @@ func (m *Model) Init() tea.Cmd {
+ 	return tea.Batch(textarea.Blink, m.spinner.Tick)
+ }
+ 
++func (m *Model) reportStatus() {
++	if os.Getenv("SAUSH_REPORT_STATUS") != "1" {
++		return
++	}
++	state := "Ready"
++	switch {
++	case m.pending != nil || m.extensionQuestion != nil:
++		state = "Needs input"
++	case m.running || m.compacting || m.goalChecking:
++		state = "Working"
++	case m.lastOutcome != nil:
++		if m.lastOutcome.ExitCode() == 0 {
++			state = "Done"
++		} else {
++			state = "Failed"
++		}
++	}
++	if state != m.reportedStatus {
++		m.reportedStatus = state
++		fmt.Fprintf(os.Stderr, "\x1b]777;saush-status=%s\x07", state)
++	}
++}
++
+ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
++	defer m.reportStatus()
+ 	switch msg := msg.(type) {
+ 	case permissionCommandDone:
+ 		return m, m.finishPermissionCommand(msg)
+diff --git a/internal/tui/saush_status_test.go b/internal/tui/saush_status_test.go
+new file mode 100644
+index 0000000..aaef531
+--- /dev/null
++++ b/internal/tui/saush_status_test.go
+@@ -0,0 +1,42 @@
++package tui
++
++import (
++	"github.com/sausheong/hand/internal/agentio"
++	"io"
++	"os"
++	"testing"
++)
++
++func TestSaushReportsStatusTransitions(t *testing.T) {
++	t.Setenv("SAUSH_REPORT_STATUS", "1")
++	reader, writer, err := os.Pipe()
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer reader.Close()
++	old := os.Stderr
++	os.Stderr = writer
++	defer func() { os.Stderr = old }()
++	m := Model{}
++	m.reportStatus()
++	m.running = true
++	m.reportStatus()
++	m.reportStatus()
++	m.pending = &agentio.ApprovalRequest{}
++	m.reportStatus()
++	m.pending = nil
++	m.running = false
++	m.lastOutcome = &agentio.RunOutcome{Status: agentio.Completed}
++	m.reportStatus()
++	m.lastOutcome.Status = agentio.VerificationFailed
++	m.reportStatus()
++	writer.Close()
++	b, err := io.ReadAll(reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := "\x1b]777;saush-status=Ready\x07\x1b]777;saush-status=Working\x07\x1b]777;saush-status=Needs input\x07\x1b]777;saush-status=Done\x07\x1b]777;saush-status=Failed\x07"
++	if string(b) != want {
++		t.Errorf("unexpected states: %q", b)
++	}
++}

@@ -1,8 +1,20 @@
 #ifndef KERNEL_MM_H
 #define KERNEL_MM_H
 
+#include <stdatomic.h>
 #include "kernel/memory.h"
 #include "misc.h"
+
+// Maximum anonymous mmap pages across ALL processes (host memory cap).
+// Prevents iOS app from being killed by jetsam.
+// 0 = no limit. Non-zero = hard limit in pages (4KB each).
+// Go runtime alone needs ~1.1GB for page summary reservations (PROT_NONE).
+// 524288 pages = 2GB.
+#define ANON_MMAP_LIMIT_PAGES 1048576
+
+#if ANON_MMAP_LIMIT_PAGES > 0
+extern _Atomic long anon_page_count;
+#endif
 
 // uses mem.lock instead of having a lock of its own
 struct mm {
@@ -22,6 +34,11 @@ struct mm {
     addr_t auxv_end;
     addr_t stack_start;
     struct fd *exefile;
+
+    // Main executable load bias + entry point (ARM64 only — used to
+    // precisely identify V8's self-abort BRK site in node at signal time).
+    addr_t exe_bias;
+    addr_t exe_entry;
 };
 
 // Create a new address space

@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+umask 077
+host=$1
+case "$host" in ''|-*|*[!A-Za-z0-9_.-]*) exit 2;; esac
+cd "$HOME"
+mkdir -p .ssh
+printf 'Key name for %s [%s]: ' "$host" "$host"
+IFS= read -r name || exit 1
+name=${name:-$host}
+case "$name" in ''|.*|-*|*[!A-Za-z0-9_.-]*) echo 'Use letters, numbers, underscores, dots or hyphens.'; exit 2;; esac
+key=".ssh/id_saush_$name"
+if [ ! -e "$key" ]; then
+    ssh-keygen -t ed25519 -f "$key" -C "Saush $name"
+fi
+[ -s "$key.pub" ] || { echo 'Public key missing.'; exit 1; }
+ssh-keygen -lf "$key.pub"
+cat "$key.pub" > /dev/clipboard
+echo 'Public key copied. Add it to the remote account’s authorized_keys.'
+printf 'Use this key for %s? [y/N] ' "$host"
+IFS= read -r answer || exit 0
+case "$answer" in y|Y|yes) ;; *) exit 0;; esac
+# Keep the original config intact. Use a host-specific include at the start.
+mkdir -p .ssh/saush-identities
+cfg=.ssh/config
+[ ! -L "$cfg" ] || { echo 'Config is a symlink. Set IdentityFile manually.'; exit 1; }
+touch "$cfg"
+include='Include ~/.ssh/saush-identities/*'
+tmp=$(mktemp .ssh/config.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+if [ "$(head -n 1 "$cfg")" != "$include" ]; then
+    { printf '%s\n' "$include"; cat "$cfg"; } > "$tmp"
+    mv "$tmp" "$cfg"
+    tmp=$(mktemp .ssh/config.XXXXXX)
+fi
+printf 'Host %s\n    IdentityFile ~/%s\n    IdentitiesOnly yes\n' "$host" "$key" > "$tmp"
+mv "$tmp" ".ssh/saush-identities/$host"
+echo "Assigned key to $host."

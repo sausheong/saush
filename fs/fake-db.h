@@ -7,6 +7,7 @@
 
 struct fakefs_db {
     sqlite3 *db;
+    bool escape_case;
     struct {
         sqlite3_stmt *begin_deferred;
         sqlite3_stmt *begin_immediate;

@@ -67,8 +67,7 @@ static int mount_bundled_hand(void) {
     err = generic_symlinkat("/opt/saush-hand/saush-sftp", AT_PWD, "/usr/bin/saush-sftp");
     if (err < 0 && err != _EEXIST)
         return err;
-    err = generic_symlinkat("/opt/saush-hand/install-tools.sh", AT_PWD, "/etc/profile.d/saush-tools.sh");
-    return err == _EEXIST || err == _ENOENT ? 0 : err;
+    return 0;
 }
 
 static void ios_handle_exit(struct task *task, int code) {
@@ -103,6 +102,8 @@ static NSString *const kSkipStartupMessage = @"Skip Startup Message";
 
 - (int)boot {
 #if !ISH_LINUX
+    if (!Roots.instance.defaultRoot || [Roots.instance isLegacyRoot:Roots.instance.defaultRoot])
+        return _EIO;
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
 
     // Guest advisory locks must survive iOS suspension without locking app-group files.
@@ -122,6 +123,13 @@ static NSString *const kSkipStartupMessage = @"Skip Startup Message";
         return err;
 
     FsInitialize();
+    if (FsIsDebian() && generic_accessat(AT_PWD, "/usr/local/bin/saush-login", X_OK) == 0) {
+        // Register after preferences initialize so explicit launch overrides win.
+        (void) UserPreferences.shared;
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{
+            kPreferenceLaunchCommandKey: @[@"/usr/local/bin/saush-login"]
+        }];
+    }
     RegisterHandSettings();
     err = mount_bundled_hand();
     if (err < 0)
@@ -163,13 +171,13 @@ static NSString *const kSkipStartupMessage = @"Skip Startup Message";
     err = create_stdio("/dev/console", TTY_CONSOLE_MAJOR, 1);
     if (err < 0)
         return err;
-    
+
     NSArray<NSString *> *command;
     command = UserPreferences.shared.bootCommand;
     NSLog(@"%@", command);
     char argv[4096];
     [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
-    const char *envp = "TERM=xterm-256color\0";
+    const char *envp = "TERM=xterm-256color\0HOME=/root\0PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0";
     err = do_execve(command[0].UTF8String, command.count, argv, envp);
     if (err < 0)
         return err;
@@ -242,6 +250,8 @@ void SyncHostname(void) {
 
 + (void)maybePresentStartupMessageOnViewController:(UIViewController *)vc {
     if ([NSUserDefaults.standardUserDefaults integerForKey:kSkipStartupMessage] >= 1)
+        return;
+    if (FsIsDebian())
         return;
     if (!FsIsManaged()) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Install Saush’s built-in APK?"

@@ -11,6 +11,7 @@
 #include "SceneDelegate.h"
 #include "iOSFS.h"
 #include "kernel/fs.h"
+#include "kernel/task.h"
 #include "kernel/errno.h"
 #include "fs/path.h"
 #include "fs/proc/ish.h"
@@ -117,13 +118,8 @@ static int copyTransferFile(struct fd *guest, int host, bool importing) {
     }
 }
 
-static int importTransferFile(NSString *directory) {
-    DirectoryPicker *picker = [DirectoryPicker new];
-    picker.pickFile = YES;
-    NSURL *url = nil;
-    int err = [picker askForURL:&url];
-    if (err < 0)
-        return err;
+static int importPickedFile(NSURL *url, NSString *directory) {
+    int err = 0;
     NSString *name = url.lastPathComponent;
     NSString *dst = [directory stringByAppendingPathComponent:name];
     int host = open(url.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -144,11 +140,22 @@ static int importTransferFile(NSString *directory) {
         if (err < 0) generic_unlinkat(AT_PWD, dst.fileSystemRepresentation);
     }
     close(host);
+    return err;
+}
+
+static int importTransferFile(NSString *directory) {
+    DirectoryPicker *picker = [DirectoryPicker new];
+    picker.pickFile = YES;
+    NSURL *url = nil;
+    int err = [picker askForURL:&url];
+    if (err < 0)
+        return err;
+    err = importPickedFile(url, directory);
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
     return err;
 }
 
-static int transferFile(bool pick, const char *path) {
+static int transferFileFrom(bool pick, const char *path, UIViewController *presenter) {
     NSString *guestPath = [NSString stringWithUTF8String:path];
     if (!guestPath.isAbsolutePath)
         return _EINVAL;
@@ -173,7 +180,7 @@ static int transferFile(bool pick, const char *path) {
     if (host >= 0 && close(host) && !err) err = errno_map();
     fd_close(guest);
     if (!err) dispatch_sync(dispatch_get_main_queue(), ^{
-        UIViewController *vc = currentTerminalViewController;
+        UIViewController *vc = presenter ?: currentTerminalViewController;
         if (!vc.view.window || vc.presentedViewController) {
             err = _EBUSY;
             return;
@@ -188,6 +195,231 @@ static int transferFile(bool pick, const char *path) {
     });
     if (err) [fm removeItemAtURL:dir error:nil];
     return err;
+}
+
+static int transferFile(bool pick, const char *path) {
+    return transferFileFrom(pick, path, nil);
+}
+
+// Use the same guest filesystem APIs as shell transfers, including fakefs metadata.
+static void withGuestFilesystem(void (^work)(BOOL ready)) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        struct task *previous = current;
+        current = pid_get_task(1);
+        work(current != NULL);
+        current = previous;
+    });
+}
+
+static BOOL hostFieldMatches(NSString *value, NSString *pattern) {
+    return value.length <= 255 && [value rangeOfString:pattern options:NSRegularExpressionSearch].length == value.length && value.length > 0;
+}
+
+static NSArray *readHostAliases(NSString **error) {
+    struct fd *fd = generic_open("/root/.ssh/config", O_RDONLY_|O_NONBLOCK_, 0);
+    if (IS_ERR(fd) && PTR_ERR(fd) == _ENOENT) return @[];
+    NSMutableData *data = [NSMutableData data];
+    if (!IS_ERR(fd)) {
+        char buffer[4096];
+        ssize_t count = -1;
+        while (fd->type == S_IFREG && data.length <= 1024 * 1024 &&
+               (count = fd->ops->read(fd, buffer, sizeof(buffer))) > 0)
+            [data appendBytes:buffer length:count];
+        fd_close(fd);
+        if (count == 0) {
+            NSString *config = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+            NSMutableOrderedSet *hosts = [NSMutableOrderedSet orderedSet];
+            for (NSString *line in [config componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+                NSString *text = [[line componentsSeparatedByString:@"#"].firstObject stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                NSArray *words = [text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \t="]];
+                if ([words.firstObject caseInsensitiveCompare:@"Host"] != NSOrderedSame) continue;
+                for (NSUInteger i = 1; i < words.count; i++) {
+                    NSString *alias = [words[i] stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\""]];
+                    if (hostFieldMatches(alias, @"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"))
+                        [hosts addObject:alias];
+                }
+            }
+            return hosts.array;
+        }
+    }
+    *error = @"Couldn’t read /root/.ssh/config.";
+    return @[];
+}
+
+void SaushReadHosts(void (^done)(NSArray *, NSString *)) {
+    withGuestFilesystem(^(BOOL ready) {
+        NSString *error = ready ? nil : @"The local filesystem is unavailable.";
+        NSArray *hosts = ready ? readHostAliases(&error) : @[];
+        dispatch_async(dispatch_get_main_queue(), ^{ done(hosts, error); });
+    });
+}
+
+void SaushSaveHost(NSArray *fields, void (^done)(NSString *)) {
+    NSString *alias = fields[0], *host = fields[1], *user = fields[2], *port = fields[3], *key = fields[4];
+    if (!hostFieldMatches(alias, @"^[A-Za-z0-9_][A-Za-z0-9_.-]*$") ||
+        !hostFieldMatches(host, @"^[A-Za-z0-9:][A-Za-z0-9:.%-]*$") ||
+        (user.length && !hostFieldMatches(user, @"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")) ||
+        (port.length && (!hostFieldMatches(port, @"^[0-9]{1,5}$") || port.integerValue < 1 || port.integerValue > 65535)) ||
+        (key.length && !hostFieldMatches(key, @"^(~/|/)[A-Za-z0-9_./ -]+$"))) {
+        done(@"Enter an alias and hostname. Use a port from 1 to 65535 and an absolute or ~/ identity file path.");
+        return;
+    }
+    NSMutableString *block = [NSMutableString stringWithFormat:@"\nHost %@\n    HostName %@\n", alias, host];
+    if (user.length) [block appendFormat:@"    User %@\n", user];
+    if (port.length) [block appendFormat:@"    Port %@\n", port];
+    if (key.length) [block appendFormat:@"    IdentityFile \"%@\"\n", key];
+    NSData *bytes = [block dataUsingEncoding:NSUTF8StringEncoding];
+    withGuestFilesystem(^(BOOL ready) {
+        NSString *error = ready ? nil : @"The local filesystem is unavailable.";
+        @synchronized ([Terminal class]) {
+            for (NSString *existing in ready ? readHostAliases(&error) : @[]) {
+                if ([existing caseInsensitiveCompare:alias] == NSOrderedSame) error = @"That alias already exists.";
+            }
+            if (!error) {
+                int err = generic_mkdirat(AT_PWD, "/root/.ssh", 0700);
+                if (!err || err == _EEXIST) {
+                    struct fd *fd = generic_open("/root/.ssh/config", O_CREAT_|O_APPEND_|O_WRONLY_|O_NONBLOCK_, 0600);
+                    if (!IS_ERR(fd)) {
+                        BOOL wrote = fd->type == S_IFREG && fd->ops->write(fd, bytes.bytes, bytes.length) == (ssize_t)bytes.length;
+                        err = fd_close(fd);
+                        if (!wrote) err = _EIO;
+                    } else err = (int)PTR_ERR(fd);
+                }
+                if (err < 0) error = @"Couldn’t save /root/.ssh/config.";
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ done(error); });
+    });
+}
+
+static void transferNotice(UIViewController *controller, NSString *title, NSString *message) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [controller presentViewController:alert animated:YES completion:nil];
+}
+
+void SaushImportFiles(UIViewController *controller, NSArray *urls) {
+    if (!urls.count) return;
+    withGuestFilesystem(^(BOOL ready) {
+        NSString *destination = @"/root/Imports";
+        int mkdirError = ready ? generic_mkdirat(AT_PWD, destination.UTF8String, 0700) : _EIO;
+        NSMutableArray *lines = [NSMutableArray arrayWithObject:destination];
+        BOOL failed = NO;
+        for (NSURL *url in urls) {
+            int err = mkdirError < 0 && mkdirError != _EEXIST ? mkdirError : importPickedFile(url, destination);
+            NSString *name = url.lastPathComponent;
+            if (err < 0) {
+                failed = YES;
+                name = [name stringByAppendingString:err == _EEXIST ? @" (already exists, skipped)" : @" (copy failed)"];
+            }
+            [lines addObject:name];
+            [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            transferNotice(controller, failed ? @"Import Results" : @"Imported into Saush", [lines componentsJoinedByString:@"\n"]);
+        });
+    });
+}
+
+@interface SaushExportBrowser : UITableViewController
+@property (copy) void (^chooseFolder)(NSString *);
+@property (copy) NSString *path;
+@property (weak) UIViewController *presenter;
+@property NSArray<NSString *> *names;
+@property NSSet<NSString *> *folders;
+@end
+
+@implementation SaushExportBrowser
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.path;
+    if (self.chooseFolder) {
+        self.toolbarItems = @[[[UIBarButtonItem alloc] initWithTitle:@"Open This Folder in Hand" style:UIBarButtonItemStylePlain target:self action:@selector(openFolder)]];
+        self.navigationController.toolbarHidden = NO;
+    }
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+        target:self action:@selector(cancel)];
+    withGuestFilesystem(^(BOOL ready) {
+        NSMutableArray *names = [NSMutableArray array];
+        NSMutableSet *folders = [NSMutableSet set];
+        if (![self.path isEqual:@"/"]) {
+            [names addObject:@".."];
+            [folders addObject:@".."];
+        }
+        struct fd *dir = ready ? generic_open(self.path.UTF8String, O_RDONLY_|O_DIRECTORY_, 0) : ERR_PTR(_EIO);
+        int err = IS_ERR(dir) ? (int)PTR_ERR(dir) : 0;
+        if (!err) {
+            struct dir_entry entry;
+            while ((err = dir->ops->readdir ? dir->ops->readdir(dir, &entry) : _ENOTDIR) > 0) {
+                NSString *name = [NSString stringWithUTF8String:entry.name];
+                if (!name || [name isEqual:@"."] || [name isEqual:@".."]) continue;
+                struct statbuf st;
+                if (generic_statat(dir, entry.name, &st, false) < 0) continue;
+                if (S_ISDIR(st.mode)) [folders addObject:name];
+                else if (self.chooseFolder || !S_ISREG(st.mode)) continue;
+                [names addObject:name];
+            }
+            fd_close(dir);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.names = [names sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+            self.folders = folders;
+            [self.tableView reloadData];
+            if (err < 0 && self.view.window) transferNotice(self, @"Couldn’t open folder", self.path);
+        });
+    });
+}
+- (void)openFolder {
+    [self dismissViewControllerAnimated:YES completion:^{ self.chooseFolder(self.path); }];
+}
+- (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.names.count; }
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"file"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"file"];
+    NSString *name = self.names[indexPath.row];
+    BOOL folder = [self.folders containsObject:name];
+    cell.textLabel.text = [name isEqual:@".."] ? @"Parent Folder" : name;
+    cell.imageView.image = [UIImage systemImageNamed:folder ? @"folder" : @"doc"];
+    cell.accessoryType = folder ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSString *name = self.names[indexPath.row];
+    NSString *path = [name isEqual:@".."] ? self.path.stringByDeletingLastPathComponent : [self.path stringByAppendingPathComponent:name];
+    if ([self.folders containsObject:name]) {
+        SaushExportBrowser *next = [SaushExportBrowser new];
+        next.path = path;
+        next.chooseFolder = self.chooseFolder;
+        next.presenter = self.presenter;
+        [self.navigationController pushViewController:next animated:YES];
+        return;
+    }
+    UIViewController *presenter = self.presenter;
+    [self dismissViewControllerAnimated:YES completion:^{
+        withGuestFilesystem(^(BOOL ready) {
+            int err = ready ? transferFileFrom(false, path.UTF8String, presenter) : _EIO;
+            if (err < 0) dispatch_async(dispatch_get_main_queue(), ^{
+                transferNotice(presenter, @"Couldn’t export file", path);
+            });
+        });
+    }];
+}
+@end
+
+void SaushChooseFileToExport(UIViewController *controller) {
+    SaushExportBrowser *browser = [SaushExportBrowser new];
+    browser.path = @"/root";
+    browser.presenter = controller;
+    [controller presentViewController:[[UINavigationController alloc] initWithRootViewController:browser] animated:YES completion:nil];
+}
+
+void SaushChooseFolder(UIViewController *controller, void (^chosen)(NSString *)) {
+    SaushExportBrowser *browser = [SaushExportBrowser new];
+    browser.path = @"/root";
+    browser.chooseFolder = chosen;
+    [controller presentViewController:[[UINavigationController alloc] initWithRootViewController:browser] animated:YES completion:nil];
 }
 
 static NSURL *url_for_mount(struct mount *mount) {

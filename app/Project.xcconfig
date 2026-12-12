@@ -12,3 +12,7 @@ MESON_BUILD_DIR = $(CONFIGURATION_BUILD_DIR)/meson
 NINJA_TARGETS = libish.a libish_emu.a libfakefs.a
 
 SUPPORTED_PLATFORMS = iphonesimulator iphoneos macosx
+
+GUEST_ARCH = arm64
+ISH_GUEST_DEFINES = GUEST_ARM64=1
+OTHER_CFLAGS = $(inherited) -DGUEST_ARM64=1

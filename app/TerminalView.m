@@ -35,6 +35,7 @@ struct rowcol {
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
 @property ScrollbarView *scrollbarView;
+@property UIButton *liveButton;
 @property (nonatomic) BOOL terminalFocused;
 
 @property (nullable) NSString *markedText;
@@ -55,6 +56,13 @@ struct rowcol {
 
 - (void)awakeFromNib {
     [super awakeFromNib];
+    [self setupTerminalView];
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) [self setupTerminalView];
+    return self;
+}
+- (void)setupTerminalView {
     self.inputAssistantItem.leadingBarButtonGroups = @[];
     self.inputAssistantItem.trailingBarButtonGroups = @[];
 
@@ -63,6 +71,21 @@ struct rowcol {
     scrollbarView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     scrollbarView.bounces = NO;
     [self addSubview:scrollbarView];
+    self.liveButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *live = [UIButtonConfiguration tintedButtonConfiguration];
+    live.title = @"Live output"; live.image = [UIImage systemImageNamed:@"arrow.down"];
+    live.imagePadding = 6; live.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    live.background.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    self.liveButton.configuration = live;
+    self.liveButton.accessibilityLabel = @"Back to Live Output";
+    self.liveButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.liveButton.hidden = YES;
+    [self.liveButton addTarget:self action:@selector(returnToLiveOutput) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:self.liveButton];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.liveButton.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
+        [self.liveButton.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8]
+    ]];
 
     UserPreferences *prefs = UserPreferences.shared;
     [prefs observe:@[@"capsLockMapping", @"optionMapping", @"backtickMapEscape", @"overrideControlSpace"]
@@ -99,21 +122,25 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"handCopy", @"handDismiss"};
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
         [_terminal removeObserver:self forKeyPath:@"applicationMouseScrolling"];
         [_terminal removeObserver:self forKeyPath:@"loaded"];
+        [NSNotificationCenter.defaultCenter removeObserver:self name:@"SaushProgramStatus" object:_terminal];
         [self uninstallTerminalView];
     }
 
     _terminal = terminal;
+    if (terminal) [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(handChanged:) name:@"SaushProgramStatus" object:terminal];
+    self.liveButton.hidden = YES;
     self.scrollbarView.panGestureRecognizer.enabled = YES;
     [_terminal addObserver:self forKeyPath:@"applicationMouseScrolling" options:NSKeyValueObservingOptionInitial context:nil];
     [_terminal addObserver:self forKeyPath:@"loaded" options:NSKeyValueObservingOptionInitial context:nil];
     if (_terminal.loaded)
         [self installTerminalView];
+    [self updateLiveButton];
 }
 
 - (void)installTerminalView {
@@ -216,7 +243,9 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 - (BOOL)becomeFirstResponder {
     self.terminalFocused = YES;
     [self reloadInputViews];
-    return [super becomeFirstResponder];
+    BOOL focused = [super becomeFirstResponder];
+    if (focused && self.terminal) [NSNotificationCenter.defaultCenter postNotificationName:@"SaushPaneFocus" object:self.terminal];
+    return focused;
 }
 - (BOOL)resignFirstResponder {
     self.terminalFocused = NO;
@@ -256,7 +285,28 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 }
 
 - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
-    if ([message.name isEqualToString:@"syncFocus"]) {
+    if ([message.name isEqual:@"handDismiss"]) {
+        if (self.terminal.handControls) [self resignFirstResponder];
+    } else if ([message.name isEqual:@"handCopy"]) {
+        if (!self.terminal.handControls || !self.window || ![message.body isKindOfClass:NSString.class]) return;
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:message.body options:0];
+        NSString *value = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (!value.length || data.length > 256 * 1024) return;
+        UIPasteboard.generalPasteboard.string = value;
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Copied");
+        UILabel *notice = [UILabel new];
+        notice.text = @"  Copied  ";
+        notice.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        notice.backgroundColor = UIColor.secondarySystemBackgroundColor;
+        notice.textColor = UIColor.labelColor;
+        notice.layer.cornerRadius = 8;
+        notice.clipsToBounds = YES;
+        [notice sizeToFit];
+        notice.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+        [self addSubview:notice];
+        [UIView animateWithDuration:0.25 delay:0.8 options:0 animations:^{ notice.alpha = 0; }
+                         completion:^(BOOL finished) { [notice removeFromSuperview]; }];
+    } else if ([message.name isEqualToString:@"syncFocus"]) {
         self.terminalFocused = self.terminalFocused;
     } else if ([message.name isEqualToString:@"focus"]) {
         if (!self.isFirstResponder) {
@@ -264,6 +314,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         }
     } else if ([message.name isEqualToString:@"newScrollHeight"]) {
         self.scrollbarView.contentSize = CGSizeMake(0, [message.body doubleValue]);
+        [self updateLiveButton];
     } else if ([message.name isEqualToString:@"newScrollTop"]) {
         CGFloat newOffset = [message.body doubleValue];
         if (self.scrollbarView.contentOffset.y == newOffset)
@@ -274,7 +325,28 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     }
 }
 
+- (void)returnToLiveOutput {
+    [self.terminal.webView evaluateJavaScript:@"exports.scrollToBottom()" completionHandler:nil];
+}
+- (void)handChanged:(NSNotification *)note {
+    [self updateLiveButton];
+}
+- (void)updateLiveButton {
+    UIButtonConfiguration *config = self.liveButton.configuration;
+    NSString *title = self.terminal.handControls ? nil : @"Live output";
+    if (config.title != title && ![config.title isEqual:title]) {
+        config.title = title;
+        self.liveButton.configuration = config;
+    }
+    if (self.terminal.handControls) {
+        self.liveButton.hidden = !self.terminal.handScrolled;
+        return;
+    }
+    CGFloat distance = self.scrollbarView.contentSize.height - CGRectGetMaxY(self.scrollbarView.bounds);
+    self.liveButton.hidden = !self.terminal || distance < MAX(64,self.bounds.size.height / 3);
+}
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    [self updateLiveButton];
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
 }
 
@@ -301,6 +373,10 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 - (void)insertText:(NSString *)text {
     self.markedText = nil;
 
+    if (self.terminal.handControls && text.length > 1 && [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+        [self pasteHandText:text];
+        return;
+    }
     if (self.controlKey.highlighted)
         self.controlKey.selected = YES;
     if (self.controlKey.selected) {
@@ -372,9 +448,19 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 #pragma mark Keyboard Actions
 
+- (void)pasteHandText:(NSString *)text {
+    // Keep a multiline paste in the composer, including lines starting with "/".
+    NSString *clean = [[text stringByReplacingOccurrencesOfString:@"\x1b" withString:@""]
+        stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+    NSString *paste = [NSString stringWithFormat:@"\x1b[200~%@\x1b[201~", clean];
+    [self.terminal sendInput:[paste dataUsingEncoding:NSUTF8StringEncoding]];
+}
+
 - (void)paste:(id)sender {
     NSString *string = UIPasteboard.generalPasteboard.string;
-    if (string) {
+    if (string && self.terminal.handControls) {
+        [self pasteHandText:string];
+    } else if (string) {
         [self insertText:string];
     }
 }

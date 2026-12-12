@@ -35,6 +35,9 @@ struct tty;
 @property (nonatomic) BOOL enableVoiceOverAnnounce;
 // Use KVO on this
 @property (readonly) BOOL loaded;
+@property (readonly) NSString *programStatus;
+@property (readonly) BOOL handControls;
+@property (readonly) BOOL handScrolled;
 @property (readonly) BOOL applicationMouseScrolling;
 
 @end

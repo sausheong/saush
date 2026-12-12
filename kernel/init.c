@@ -1,14 +1,15 @@
 #include <signal.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
+#include "fs/dev.h"
 #include "fs/devices.h"
 #include "fs/fd.h"
-#include "fs/path.h"
 #include "fs/real.h"
 #include "fs/tty.h"
 #include "kernel/calls.h"
-#include "kernel/fs.h"
 #include "kernel/init.h"
+#include "fs/path.h"
 #include "kernel/personality.h"
 
 int mount_root(const struct fs_ops *fs, const char *source) {
@@ -21,7 +22,7 @@ int mount_root(const struct fs_ops *fs, const char *source) {
     return 0;
 }
 
-static void establish_signal_handlers(void) {
+static void establish_signal_handlers() {
     extern void sigusr1_handler(int sig);
     struct sigaction sigact;
     sigact.sa_handler = sigusr1_handler;
@@ -37,7 +38,7 @@ static struct rlimit_ init_rlimits[16] = {
     [RLIMIT_CPU_]        = {RLIM_INFINITY_, RLIM_INFINITY_},
     [RLIMIT_FSIZE_]      = {RLIM_INFINITY_, RLIM_INFINITY_},
     [RLIMIT_DATA_]       = {RLIM_INFINITY_, RLIM_INFINITY_},
-    [RLIMIT_STACK_]      = {8*1024*1024, RLIM_INFINITY_},
+    [RLIMIT_STACK_]      = {128*1024*1024, RLIM_INFINITY_},
     [RLIMIT_CORE_]       = {0, RLIM_INFINITY_},
     [RLIMIT_RSS_]        = {RLIM_INFINITY_, RLIM_INFINITY_},
     [RLIMIT_NPROC_]      = {1024, 1024},
@@ -65,6 +66,13 @@ static struct task *construct_task(struct task *parent) {
     memcpy(group->limits, init_rlimits, sizeof(init_rlimits));
     group->leader = task;
     group->personality = ADDR_NO_RANDOMIZE_;
+    {
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        atomic_store_explicit(&group->last_progress_ns,
+            (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec,
+            memory_order_relaxed);
+    }
     list_add(&group->threads, &task->group_links);
     task->group = group;
     task->tgid = task->pid;
@@ -88,7 +96,7 @@ static struct task *construct_task(struct task *parent) {
     return task;
 }
 
-int become_first_process(void) {
+int become_first_process() {
     // now seems like a nice time
     establish_signal_handlers();
 
@@ -100,10 +108,11 @@ int become_first_process(void) {
     return 0;
 }
 
-int become_new_init_child(void) {
+int become_new_init_child() {
     // locking? who needs locking?!
     struct task *init = pid_get_task(1);
-    assert(init != NULL);
+    if (!init)
+        return _ESRCH;
 
     struct task *task = construct_task(init);
     if (IS_ERR(task))
@@ -153,6 +162,12 @@ void create_some_device_nodes(void) {
 
 int create_stdio(const char *file, int major, int minor) {
     struct fd *fd = generic_open(file, O_RDWR_, 0);
+    if (!IS_ERR(fd) && !S_ISCHR(fd->stat.mode)) {
+        // opened a regular file instead of a char device (e.g. realfs
+        // can't create device nodes), so close it and use fallback
+        fd_close(fd);
+        fd = ERR_PTR(_ENOENT);
+    }
     if (IS_ERR(fd)) {
         // fallback to adhoc files for stdio
         fd = adhoc_fd_create(NULL);
@@ -178,10 +193,33 @@ static struct fd *open_fd_from_actual_fd(int fd_no) {
     }
     fd->real_fd = fd_no;
     fd->dir = NULL;
+    // Populate stat from host fd so guest fstat() returns valid metadata.
+    // Node.js (libuv) calls fstat on stdout/stderr to determine if it's a
+    // TTY, pipe, or file — all-zero stat causes console.log to silently fail.
+    struct stat real_stat;
+    if (fstat(fd_no, &real_stat) == 0) {
+        fd->stat.mode = real_stat.st_mode;
+        fd->stat.rdev = dev_fake_from_real(real_stat.st_rdev);
+        fd->stat.inode = real_stat.st_ino;
+        fd->stat.size = real_stat.st_size;
+        // On macOS, piped/redirected fds may appear as sockets (S_IFSOCK).
+        // Guest programs (especially Node.js/libuv) don't recognize sockets
+        // as valid stdio types and fail to initialize stdout/stderr handles.
+        // Report sockets as character devices (S_IFCHR) which is what Linux
+        // shows for TTY fds. This allows node's libuv uv_guess_handle() to
+        // detect them as TTY-like (when combined with isatty/TCGETS support)
+        // or fall back to a generic stream.
+        // Make guest see TTY-like char device when host fd is a socket
+        // (macOS piped stdio) or an actual TTY (terminal).
+        if (S_ISSOCK(fd->stat.mode) || isatty(fd_no)) {
+            fd->stat.mode = S_IFCHR | 0620;
+            fd->stat.rdev = dev_make(TTY_PSEUDO_SLAVE_MAJOR, 0);
+        }
+    }
     return fd;
 }
 
-int create_piped_stdio(void) {
+int create_piped_stdio() {
     if (!(current->files->files[0] = open_fd_from_actual_fd(STDIN_FILENO))) {
         return -1;
     }

@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "kernel/calls.h"
 #include "kernel/task.h"
 #include "kernel/memory.h"
@@ -61,6 +62,26 @@ struct task *task_create_(struct task *parent) {
     task->pid = pid->id;
     pid->task = task;
 
+#ifdef GUEST_ARM64
+    // Invalidate exclusive monitor after copying parent state.
+    // Child must not inherit parent's LDXR reservation, as any context
+    // switch or interrupt (including fork/clone) invalidates exclusive state.
+    task->cpu.excl_addr = UINT64_MAX;
+#endif
+
+    // The poke flag must not be inherited: poked_ptr would alias the parent's
+    // _poked byte (cross-task pokes), and a copied _poked=true seeds a
+    // permanent one-interrupt-per-block storm in the child.
+    task->cpu.poked_ptr = &task->cpu._poked;
+    task->cpu._poked = false;
+
+    // Initialize blocking state for deadlock detection.
+    task->blocking = false;
+    {
+        struct timespec _ts;
+        clock_gettime(CLOCK_MONOTONIC, &_ts);
+        task->last_unblocked_ns = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
+    }
     list_init(&task->children);
     list_init(&task->siblings);
     if (parent != NULL) {
@@ -73,6 +94,8 @@ struct task *task_create_(struct task *parent) {
     list_init(&task->queue);
     task->clear_tid = 0;
     task->robust_list = 0;
+    task->futex_pipe[0] = -1;
+    task->futex_pipe[1] = -1;
     task->did_exec = false;
     lock_init(&task->general_lock);
 
@@ -89,33 +112,113 @@ struct task *task_create_(struct task *parent) {
     return task;
 }
 
+// Deferred-free list for task structs.
+// When a task is destroyed, its struct is not immediately freed — instead it's
+// placed on this list. The NEXT call to task_destroy will free previously
+// deferred structs. This gives leaked/exiting pthreads time to finish accessing
+// `current` before the memory is recycled by malloc, preventing use-after-free
+// heap corruption.
+#define DEFERRED_FREE_MAX 64
+static struct task *deferred_free_list[DEFERRED_FREE_MAX];
+static int deferred_free_count = 0;
+// Must be called with pids_lock held (task_destroy already requires this).
+static void flush_deferred_frees(void) {
+    for (int i = 0; i < deferred_free_count; i++) {
+        free(deferred_free_list[i]);
+        deferred_free_list[i] = NULL;
+    }
+    deferred_free_count = 0;
+}
+
 void task_destroy(struct task *task) {
     list_remove(&task->siblings);
     pid_get(task->pid)->task = NULL;
-    free(task);
-}
 
-void task_run_current(void) {
-    struct cpu_state *cpu = &current->cpu;
-    struct tlb tlb = {};
-    tlb_refresh(&tlb, &current->mem->mmu);
-    while (true) {
-        read_wrlock(&current->mem->lock);
-        int interrupt = cpu_run_to_interrupt(cpu, &tlb);
-        read_wrunlock(&current->mem->lock);
-        handle_interrupt(interrupt);
+    // Flush old deferred frees first — they've had time to quiesce.
+    flush_deferred_frees();
+
+    // Zero the struct to poison stale `current` references, then defer the
+    // actual free. This way if a leaked pthread is still running, it will
+    // hit zeroed fields (NULL group, NULL mem) and crash cleanly rather than
+    // silently corrupting a newly-allocated task at the same address.
+    memset(task, 0, sizeof(struct task));
+
+    if (deferred_free_count < DEFERRED_FREE_MAX) {
+        deferred_free_list[deferred_free_count++] = task;
+    } else {
+        // Overflow — free immediately (rare, only with 64+ concurrent exits)
+        free(task);
     }
 }
 
-static void *task_thread(void *task) {
-    current = task;
+static void task_run_tlb_cleanup(void *arg) {
+    tlb_free((struct tlb *)arg);
+    // [T-ish-mm-leak-refcount-handoff] If the do_exit_group safety valve
+    // orphaned this thread (stuck in an uninterruptible host syscall) it
+    // deferred the mm_release to here — this runs only when the host pthread
+    // actually terminates, i.e. AFTER the thread has left the read_wrlock
+    // critical section, so releasing now can't UAF the mem lock. This reclaims
+    // the whole guest address space instead of leaking it forever. `current`
+    // is a __thread TLS pointer, still valid inside pthread cleanup.
+    struct task *self = current;
+    if (self != NULL && self->mm_release_deferred && self->mm != NULL) {
+        self->mm_release_deferred = false;
+        mm_release(self->mm);
+        self->mm = NULL;
+        self->mem = NULL;
+    }
+}
+
+void task_run_current() {
+    struct cpu_state *cpu = &current->cpu;
+    struct tlb *tlb = calloc(1, sizeof(struct tlb));
+    if (!tlb) die("could not allocate TLB");
+
+    // Register cleanup so the TLB (and its fiber_frame) is freed even when
+    // the thread exits via pthread_exit() from deep in handle_interrupt()
+    // (e.g. do_exit() after a native-offloaded execve, or SIGKILL path).
+    // Without this, every guest process leaks ~304KB of TLB + ~48KB of
+    // fiber_frame, dominating app memory after repeated ffmpeg invocations.
+    pthread_cleanup_push(task_run_tlb_cleanup, tlb);
+
+    while (true) {
+        // Check for group exit before entering JIT — this catches threads
+        // returning from blocking host syscalls (futex, nanosleep, etc.)
+        // that were interrupted by SIGUSR1 from do_exit_group.
+        // Also bail if our task struct was destroyed (current zeroed or NULLed).
+        struct task *self = current;
+        if (self == NULL || self->group == NULL) {
+            // Task struct was destroyed under us (leaked thread).
+            // Exit the host thread silently; cleanup handler frees tlb.
+            pthread_exit(NULL);
+        }
+        if (self->group->doing_group_exit) {
+            do_exit(self->group->group_exit_code);
+        }
+        if (self->mem == NULL) {
+            pthread_exit(NULL);
+        }
+        read_wrlock(&self->mem->lock);
+        tlb_refresh(tlb, &self->mem->mmu);
+        int interrupt = cpu_run_to_interrupt(cpu, tlb);
+        read_wrunlock(&self->mem->lock);
+        handle_interrupt(interrupt);
+    }
+
+    // Never reached in practice (loop only exits via pthread_exit/do_exit),
+    // but the pop is required for pthread_cleanup_push/pop balance.
+    pthread_cleanup_pop(1);
+}
+
+static void *task_thread(void *vtask) {
+    current = vtask;
     update_thread_name();
     task_run_current();
     die("task_thread returned"); // above function call should never return
 }
 
 static pthread_attr_t task_thread_attr;
-__attribute__((constructor)) static void create_attr(void) {
+__attribute__((constructor)) static void create_attr() {
     pthread_attr_init(&task_thread_attr);
     pthread_attr_setdetachstate(&task_thread_attr, PTHREAD_CREATE_DETACHED);
 }
@@ -125,13 +228,13 @@ void task_start(struct task *task) {
         die("could not create thread");
 }
 
-int_t sys_sched_yield(void) {
+int_t sys_sched_yield() {
     STRACE("sched_yield()");
     sched_yield();
     return 0;
 }
 
-void update_thread_name(void) {
+void update_thread_name() {
     char name[16]; // As long as Linux will let us make this
     snprintf(name, sizeof(name), "-%d", current->pid);
     size_t pid_width = strlen(name);

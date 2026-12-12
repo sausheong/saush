@@ -48,9 +48,9 @@
         sqlite3_bind_int64(_mount->db.stmt.path_from_inode, 1, _identifier.longLongValue);
         while (db_exec(&_mount->db, stmt)) {
             const char *path = (const char *) sqlite3_column_text(stmt, 0);
-            fd = openat(_mount->root_fd, fix_path(path), O_RDWR);
+            fd = openat(_mount->root_fd, fake_host_path(_mount->db.escape_case, path), O_RDWR);
             if (fd == -1 && errno == EISDIR)
-                fd = openat(_mount->root_fd, fix_path(path), O_RDONLY);
+                fd = openat(_mount->root_fd, fake_host_path(_mount->db.escape_case, path), O_RDONLY);
             if (fd == -1 && errno != ENOENT)
                 break;
         }
@@ -74,7 +74,8 @@
     char path[PATH_MAX] = "";
     int err = fcntl(_fd, F_GETPATH, path);
     [self handleError:err inFunction:@"getpath"];
-    const char *myPath = path + strlen(_mount->source);
+    char *myPath = path + strlen(_mount->source);
+    if (_mount->db.escape_case) fake_decode(myPath);
     return [NSFileManager.defaultManager stringWithFileSystemRepresentation:myPath length:strlen(myPath)];
 }
 
@@ -82,7 +83,7 @@
     NSURL *rootURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:_mount->source]];
     if (self.isRoot)
         return rootURL;
-    return [rootURL URLByAppendingPathComponent:self.path];
+    return [rootURL URLByAppendingPathComponent:[NSString stringWithUTF8String:fake_host_path(_mount->db.escape_case, self.path.fileSystemRepresentation)]];
 }
 
 - (struct ish_stat)ishStat {

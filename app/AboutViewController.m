@@ -125,6 +125,8 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 1) { // filesystems / upgrade
+        if (FsIsDebian())
+            return @"Debian ARM64 uses APT. Run apt update in the local terminal to refresh the package list.";
         if (!FsIsManaged()) {
             return @"The current filesystem is not managed by Saush.";
         } else if (!FsNeedsRepositoryUpdate()) {

@@ -47,6 +47,16 @@ struct task {
     sigset_t_ saved_mask;
     bool has_saved_mask;
 
+    // Set when thread is in a blocking syscall (futex_wait, poll_wait, etc.)
+    // Used for deadlock detection: if all threads are blocking, it's a hang.
+    bool blocking;
+    // Per-thread pipe for futex_wait wakeup (reused across calls to avoid
+    // pipe creation overhead in Go runtime spin loops)
+    int futex_pipe[2]; // [0]=read, [1]=write; -1 if not yet created
+    // Timestamp (CLOCK_MONOTONIC ns) of last time blocking became false.
+    // Used by deadlock detector to check how long ALL threads have been stuck.
+    uint64_t last_unblocked_ns;
+
     struct {
         // Locks all ptrace-related things
         lock_t lock;
@@ -67,10 +77,34 @@ struct task {
     addr_t clear_tid;
     addr_t robust_list;
 
+    // SA_RESTART support: on each syscall entry we snapshot the number and the
+    // first arg (x0/ebx), which the return value overwrites. If the syscall is
+    // interrupted (returns EINTR) and a signal with SA_RESTART is then
+    // delivered, receive_signals rewinds PC to the syscall instruction and
+    // restores the original first arg so the syscall re-executes — matching
+    // Linux. Without it, JSC's SIGPWR-based GC safepoint handshake (which
+    // registers SA_RESTART) livelocks on a futex that keeps returning EINTR.
+    unsigned syscall_restart_num;
+    uint64_t syscall_restart_arg0;
+    uint64_t syscall_restart_pc; // cpu.pc at syscall entry (== svc_addr+4); the
+                                 // SA_RESTART rewind only fires when cpu.pc still
+                                 // equals this, so a stale syscall_restartable
+                                 // flag can't corrupt PC on a later interrupt.
+    bool syscall_restartable; // this syscall returned EINTR and may restart
+
     // locked by pids_lock
     dword_t exit_code;
     bool zombie;
     bool exiting;
+    // [T-ish-mm-leak-refcount-handoff] Set by the do_exit_group safety valve
+    // when it orphans a thread stuck in an uninterruptible host syscall: the
+    // valve can't mm_release() now (the thread may still hold mem->lock inside
+    // user_write → UAF, see T-ish-mem-uaf-user-write), so it hands the release
+    // off to this thread's own pthread cleanup handler, which runs only after
+    // the thread has left the read_wrlock critical section. Prevents the mm
+    // (whole guest address space) from leaking forever when the thread never
+    // re-enters do_exit(). Cleared once released so it never double-frees.
+    bool mm_release_deferred;
 
     // this structure is allocated on the stack of the parent's clone() call
     struct vfork_info {
@@ -85,6 +119,11 @@ struct task {
     lock_t general_lock;
 
     struct task_sockrestart sockrestart;
+
+    // Native offload: when is_native_proxy is true, this task is waiting
+    // for a host-native process instead of running emulated code.
+    pid_t native_pid;
+    bool is_native_proxy;
 
     // current condition/lock, so it can be notified in case of a signal
     cond_t *waiting_cond;
@@ -157,10 +196,29 @@ struct tgroup {
     bool doing_group_exit;
     dword_t group_exit_code;
 
+    // Once V8 prints a fatal-abort prefix to stderr (e.g. "abort: " or
+    // "# Fatal error"), suppress every subsequent stderr write from the
+    // group. The process is about to BRK anyway — further output is noise.
+    // Cleared on execve (new program state).
+    bool v8_aborting;
+
     struct rusage_ children_rusage;
     cond_t child_exit;
 
     dword_t personality;
+
+    // Monotonically increasing syscall counter for deadlock detection.
+    atomic_uint syscall_count;
+
+    // Timestamp of last real progress (non-blocking syscall completion).
+    // Updated atomically. Used by futex/poll safety valves to detect
+    // process-wide hangs where all threads are idle.
+    _Atomic uint64_t last_progress_ns;
+
+    // Opaque per-thread-group context for host integrations (e.g. fakefs
+    // path-translate hook). Inherited verbatim on fork via tgroup_copy().
+    // iSH itself never interprets this value; host registers a meaning.
+    uint64_t fs_context;
 
     // for everything in this struct not locked by something else
     lock_t lock;
@@ -191,6 +249,9 @@ void task_start(struct task *task);
 void task_run_current(void);
 
 extern void (*exit_hook)(struct task *task, int code);
+
+typedef int (*ish_timer_tick_hook_t)(void);
+void ish_set_timer_tick_hook(ish_timer_tick_hook_t hook);
 
 #define superuser() (current != NULL && current->euid == 0)
 

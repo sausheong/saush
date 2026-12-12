@@ -45,7 +45,14 @@ static int remove_directory(const char *path) {
 #define remove_directory linux_remove_directory
 #endif
 
+static bool isDebian;
+bool FsIsDebian(void) {
+    return isDebian;
+}
+
 void FsInitialize(void) {
+    char version[128];
+    isDebian = read_file("/etc/debian_version", version, sizeof(version)) > 0;
     // Update the stock login greeting while preserving the rest of the MOTD.
     char motd[4096];
     const char alpineGreeting[] = "Welcome to Alpine!\n";

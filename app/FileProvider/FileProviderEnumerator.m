@@ -53,6 +53,7 @@
     struct dirent *dirent;
     errno = 0;
     while ((dirent = readdir(dir))) {
+        if (_item.mount->db.escape_case) fake_decode(dirent->d_name);
         if (strcmp(dirent->d_name, ".") == 0 || strcmp(dirent->d_name, "..") == 0)
             continue;
 

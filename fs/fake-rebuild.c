@@ -56,7 +56,7 @@ int fakefs_rebuild(struct fakefs_db *fs, int root_fd) {
 
         // grab real inode
         struct stat stat;
-        int err = fstatat(root_fd, fix_path(path), &stat, 0);
+        int err = fstatat(root_fd, fake_host_path(fs->escape_case, path), &stat, 0);
         if (err < 0)
             continue;
         ino_t real_inode = stat.st_ino;
@@ -67,8 +67,8 @@ int fakefs_rebuild(struct fakefs_db *fs, int root_fd) {
         bool found = false;
         list_for_each_entry(bucket, entry, chain) {
             if (entry->inode == inode) {
-                unlinkat(root_fd, fix_path(path), 0);
-                linkat(root_fd, fix_path(entry->path), root_fd, fix_path(path), 0);
+                unlinkat(root_fd, fake_host_path(fs->escape_case, path), 0);
+                linkat(root_fd, fake_host_path(fs->escape_case, entry->path), root_fd, fake_host_path(fs->escape_case, path), 0);
                 found = true;
                 break;
             }

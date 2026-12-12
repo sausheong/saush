@@ -73,7 +73,7 @@ static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_add
                 poll_destroy(poll);
                 return _EBADF;
             }
-            poll_add_fd(poll, fd, events, (union poll_fd_info) i);
+            poll_add_fd(poll, fd, i, events, (union poll_fd_info) i);
         }
     }
     STRACE("...\n");
@@ -182,7 +182,7 @@ dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
             }
         }
 
-        poll_add_fd(poll, files[i], events | POLL_ALWAYS_LISTENING, (union poll_fd_info) (void *) files[i]);
+        poll_add_fd(poll, files[i], polls[i].fd, events | POLL_ALWAYS_LISTENING, (union poll_fd_info) (void *) files[i]);
     }
 
     for (unsigned i = 0; i < nfds; i++) {
@@ -224,20 +224,33 @@ dword_t sys_pselect(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t
         timeout_ts = convert_timespec(timeout_timespec);
         timeout_ts_addr = &timeout_ts;
     }
+    // glibc select() uses pselect6 with a null sixth argument.
+    if (!sigmask_addr)
+        return select_common(nfds, readfds_addr, writefds_addr, exceptfds_addr, timeout_ts_addr, "pselect");
     // a system call can only take 6 parameters, so the last two need to be passed as a pointer to a struct
     struct {
         addr_t mask_addr;
         dword_t mask_size;
     } sigmask;
+#ifdef GUEST_ARM64
+    struct {
+        uint64_t mask_addr;
+        uint64_t mask_size;
+    } sigmask64;
+    if (user_get(sigmask_addr, sigmask64))
+        return _EFAULT;
+    sigmask.mask_addr = (addr_t) sigmask64.mask_addr;
+    sigmask.mask_size = (dword_t) sigmask64.mask_size;
+#else
     if (user_get(sigmask_addr, sigmask))
         return _EFAULT;
+#endif
     sigset_t_ mask;
 
     if (sigmask.mask_addr != 0) {
-        if (sigmask.mask_size != sizeof(sigset_t_))
-            return _EINVAL;
-        if (user_get(sigmask.mask_addr, mask))
-            return _EFAULT;
+        int err = user_get_sigset(sigmask.mask_addr, sigmask.mask_size, &mask);
+        if (err)
+            return err;
         sigmask_set_temp(mask);
     }
     return select_common(nfds, readfds_addr, writefds_addr, exceptfds_addr, timeout_ts_addr, "pselect");
@@ -254,10 +267,9 @@ dword_t sys_ppoll(addr_t fds, dword_t nfds, addr_t timeout_addr, addr_t sigmask_
 
     sigset_t_ mask;
     if (sigmask_addr != 0) {
-        if (sigsetsize != sizeof(sigset_t_))
-            return _EINVAL;
-        if (user_get(sigmask_addr, mask))
-            return _EFAULT;
+        int err = user_get_sigset(sigmask_addr, sigsetsize, &mask);
+        if (err)
+            return err;
         sigmask_set_temp(mask);
     }
 

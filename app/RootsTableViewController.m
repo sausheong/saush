@@ -142,6 +142,8 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 1 && [Roots.instance isLegacyRoot:self.rootName])
+        return @"This older filesystem can be browsed or exported. Saush now runs ARM64 programs.";
     if (section == 2) { // delete
         if (self.isDefaultRoot)
             return @"This filesystem can't be deleted because it's currently mounted as the root.";
@@ -211,6 +213,12 @@
 }
 
 - (void)bootThis {
+    if ([Roots.instance isLegacyRoot:self.rootName]) {
+        [self presentError:[NSError errorWithDomain:@"Saush" code:1 userInfo:@{
+            NSLocalizedDescriptionKey: @"Browse or export this filesystem to recover files. Only ARM64 filesystems can boot."
+        }] title:@"Incompatible filesystem"];
+        return;
+    }
     Roots.instance.defaultRoot = self.rootName;
     exit(0);
 }

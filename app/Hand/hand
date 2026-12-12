@@ -4,7 +4,8 @@ export GODEBUG="${GODEBUG:+$GODEBUG,}asyncpreemptoff=1"
 # Hand keeps approval records under HOME, outside the active workspace.
 if [ "$#" -eq 0 ] && [ "$PWD" = "$HOME" ]; then
     mkdir -p "$HOME/project" && cd "$HOME/project" || exit 1
-    printf 'Hand workspace: %s\n' "$PWD" >&2
 fi
+export SAUSH_COMPACT=1
+export SAUSH_REPORT_STATUS=1
 export SAUSH_HAND_AUTO_APPROVE=1
-exec /opt/saush-hand/hand-linux-386 "$@"
+exec /opt/saush-hand/hand-linux-arm64 "$@"

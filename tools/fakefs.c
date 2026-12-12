@@ -95,6 +95,24 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
     sqlite3 *db;
     err = sqlite3_open_v2(path_tmp, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
     CHECK_ERR();
+    // Probe the empty data directory directly. Simulator access checks may
+    // reject a differently cased app-container path even on insensitive APFS.
+    if (mkdirat(root_fd, "CaseProbe", 0700) < 0)
+        POSIX_ERR();
+    int second = mkdirat(root_fd, "caseprobe", 0700);
+    bool escape_case = second < 0 && errno == EEXIST;
+    if (second < 0 && !escape_case)
+        POSIX_ERR();
+    if (second == 0 && unlinkat(root_fd, "caseprobe", AT_REMOVEDIR) < 0)
+        POSIX_ERR();
+    if (unlinkat(root_fd, "CaseProbe", AT_REMOVEDIR) < 0)
+        POSIX_ERR();
+    if (escape_case) {
+        int marker = openat(root_fd, FAKE_CASE_MARKER, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        if (marker < 0)
+            POSIX_ERR();
+        close(marker);
+    }
     EXEC("pragma journal_mode=wal")
     EXEC("begin");
     EXEC(schema);
@@ -140,7 +158,7 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
                 fprintf(stderr, "warning: almost pwned by hardlink %s\n", hardlink);
                 continue;
             }
-            if (linkat(root_fd, fix_path(hardlink_path), root_fd, fix_path(entry_path), 0) < 0)
+            if (linkat(root_fd, fake_host_path(escape_case, hardlink_path), root_fd, fake_host_path(escape_case, entry_path), 0) < 0)
                 POSIX_ERR();
             sqlite3_bind_blob64(insert_hardlink, 1, entry_path, strlen(entry_path), SQLITE_TRANSIENT);
             sqlite3_bind_blob64(insert_hardlink, 2, hardlink_path, strlen(hardlink_path), SQLITE_TRANSIENT);
@@ -153,7 +171,7 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
         char *slash = entry_path_copy;
         while ((slash = strchr(*slash ? slash + 1 : slash, '/')) != NULL) {
             *slash = '\0';
-            int err = mkdirat(root_fd, fix_path(entry_path_copy), 0777);
+            int err = mkdirat(root_fd, fake_host_path(escape_case, entry_path_copy), 0777);
             *slash = '/';
             if (err < 0) {
                 if (errno == EEXIST) continue;
@@ -170,7 +188,7 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
             case AE_IFBLK:
             case AE_IFCHR:
             case AE_IFSOCK:
-                fd = openat(root_fd, fix_path(entry_path), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                fd = openat(root_fd, fake_host_path(escape_case, entry_path), O_WRONLY | O_CREAT | O_TRUNC, 0666);
                 if (fd < 0) {
                     if (errno == EISDIR) continue; // assuming it's case insensitivity
                     POSIX_ERR();
@@ -178,14 +196,14 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
                 break;
 
             case AE_IFDIR:
-                err = mkdirat(root_fd, fix_path(entry_path), 0777);
+                err = mkdirat(root_fd, fake_host_path(escape_case, entry_path), 0777);
                 if (err < 0 && errno != EEXIST)
                     POSIX_ERR();
                 break;
 
             case AE_IFIFO:
                 lock_fchdir(root_fd);
-                err = mkfifo(fix_path(entry_path), 0666);
+                err = mkfifo(fake_host_path(escape_case, entry_path), 0666);
                 unlock_fchdir();
                 break;
         }
@@ -222,9 +240,13 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
             times[0].tv_nsec = UTIME_OMIT;
         if (!archive_entry_mtime_is_set(entry))
             times[1].tv_nsec = UTIME_OMIT;
-        err = utimensat(root_fd, fix_path(entry_path), times, 0);
-        if (err < 0)
+        err = utimensat(root_fd, fake_host_path(escape_case, entry_path), times, 0);
+        if (err < 0) {
+            int saved = errno;
+            fprintf(stderr, "Cannot set times on %s (type %o, case=%d): %s\n", entry_path, archive_entry_filetype(entry), escape_case, strerror(saved));
+            errno = saved;
             POSIX_ERR();
+        }
 
         struct ish_stat stat = {
             .mode = (uint32_t) archive_entry_mode(entry),
@@ -292,6 +314,7 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
     int64_t paths_total = sqlite3_column_int64(count_stmt, 0);
     FINALIZE(count_stmt);
     int64_t paths_done = 0;
+    bool escape_case = fake_case_enabled(root_fd);
 
     struct archive_entry_linkresolver *linkresolver = archive_entry_linkresolver_new();
     archive_entry_linkresolver_set_strategy(linkresolver, ARCHIVE_FORMAT_TAR_PAX_INTERCHANGE);
@@ -319,7 +342,8 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
         archive_entry_set_rdev(entry, stat.rdev);
 
         struct stat real_stat;
-        if (fstatat(root_fd, path, &real_stat, 0) < 0) {
+        const char *host_path = fake_host_path(escape_case, path);
+        if (fstatat(root_fd, host_path, &real_stat, 0) < 0) {
             if (errno == ENOENT) {
                 printf("skipping %s\n", path);
                 goto skip;
@@ -339,7 +363,7 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
         int fd = -1;
         S_IFMT;
         if (S_ISREG(stat.mode) || S_ISLNK(stat.mode))
-            fd = openat(root_fd, path, O_RDONLY);
+            fd = openat(root_fd, host_path, O_RDONLY);
         if (S_ISLNK(stat.mode)) {
             char buf[MAX_PATH+1];
             ssize_t len = read(fd, buf, sizeof(buf)-1);
@@ -387,3 +411,102 @@ bool fakefs_export(const char *fs, const char *archive_path, struct fakefsify_er
     archive_write_free(archive);
     return true;
 }
+
+#ifdef __APPLE__
+#include <copyfile.h>
+#include <sys/clonefile.h>
+
+// The source remains a separate, exportable filesystem. Only write into the
+// unpublished Debian staging directory, where guest links are plain files.
+static int copy_home_file(int src, const char *from, int dst, const char *to) {
+    if (clonefileat(src, from, dst, to, CLONE_NOFOLLOW) == 0)
+        return 0;
+    if (errno != ENOTSUP && errno != EXDEV)
+        return -1;
+    int input = openat(src, from, O_RDONLY | O_NOFOLLOW);
+    if (input < 0)
+        return -1;
+    int output = openat(dst, to, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    int result = output < 0 ? -1 : fcopyfile(input, output, NULL, COPYFILE_DATA);
+    if (output >= 0)
+        close(output);
+    close(input);
+    return result;
+}
+
+bool fakefs_copy_home(const char *source, const char *destination) {
+    sqlite3 *old = NULL, *fresh = NULL;
+    sqlite3_stmt *files = NULL, *add_stat = NULL, *add_path = NULL;
+    int src = -1, dst = -1;
+    bool ok = false;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/data", source);
+    src = open(path, O_RDONLY | O_DIRECTORY);
+    snprintf(path, sizeof(path), "%s/data", destination);
+    dst = open(path, O_RDONLY | O_DIRECTORY);
+    if (src < 0 || dst < 0)
+        goto done;
+    bool encode_src = fake_case_enabled(src), encode_dst = fake_case_enabled(dst);
+    snprintf(path, sizeof(path), "%s/meta.db", source);
+    if (sqlite3_open_v2(path, &old, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK)
+        goto done;
+    snprintf(path, sizeof(path), "%s/meta.db", destination);
+    if (sqlite3_open_v2(path, &fresh, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK)
+        goto done;
+    // Guest paths are blobs. Sort parent directories before their children.
+    if (sqlite3_prepare_v2(old, "SELECT path,stat FROM paths JOIN stats USING(inode) "
+            "WHERE path >= CAST('/root/' AS BLOB) AND path < CAST('/root0' AS BLOB) ORDER BY path",
+            -1, &files, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(fresh, "INSERT INTO stats(stat) VALUES(?)", -1, &add_stat, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(fresh, "INSERT INTO paths(path,inode) VALUES(?,last_insert_rowid())",
+            -1, &add_path, NULL) != SQLITE_OK ||
+        sqlite3_exec(fresh, "BEGIN", NULL, NULL, NULL) != SQLITE_OK)
+        goto done;
+
+    int step;
+    while ((step = sqlite3_step(files)) == SQLITE_ROW) {
+        const char *name = (const char *) sqlite3_column_text(files, 0);
+        struct ish_stat st;
+        if (!name || strlen(name) >= sizeof(path) || strlen(name) != (size_t) sqlite3_column_bytes(files, 0) ||
+                strncmp(name, "/root/", 6) || !path_normalize(name, path) || strcmp(name, path) ||
+                sqlite3_column_bytes(files, 1) != sizeof(st))
+            goto done;
+        memcpy(&st, sqlite3_column_blob(files, 1), sizeof(st));
+        const char *from = fake_host_path(encode_src, name);
+        const char *to = fake_host_path(encode_dst, name);
+        struct stat host;
+        // Keep Debian's stock login files on collisions.
+        if (fstatat(dst, to, &host, AT_SYMLINK_NOFOLLOW) == 0)
+            continue;
+        if (errno != ENOENT)
+            goto done;
+        if (S_ISDIR(st.mode)) {
+            if (mkdirat(dst, to, 0700) < 0)
+                goto done;
+        } else if (S_ISREG(st.mode) || S_ISLNK(st.mode)) {
+            if (copy_home_file(src, from, dst, to) < 0)
+                goto done;
+        } else {
+            continue; // sockets, devices and FIFOs stay in the legacy root
+        }
+        sqlite3_bind_blob(add_stat, 1, &st, sizeof(st), SQLITE_TRANSIENT);
+        if (sqlite3_step(add_stat) != SQLITE_DONE)
+            goto done;
+        sqlite3_reset(add_stat);
+        sqlite3_bind_blob(add_path, 1, name, sqlite3_column_bytes(files, 0), SQLITE_TRANSIENT);
+        if (sqlite3_step(add_path) != SQLITE_DONE)
+            goto done;
+        sqlite3_reset(add_path);
+    }
+    ok = step == SQLITE_DONE && sqlite3_exec(fresh, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
+done:
+    sqlite3_finalize(files);
+    sqlite3_finalize(add_stat);
+    sqlite3_finalize(add_path);
+    sqlite3_close(old);
+    sqlite3_close(fresh);
+    if (src >= 0) close(src);
+    if (dst >= 0) close(dst);
+    return ok;
+}
+#endif

@@ -48,6 +48,7 @@
                         <outlet property="barTop" destination="gtD-Rx-Gdo" id="zXm-Bb-ZyO"/>
                         <outlet property="barTrailing" destination="RAD-x5-aAI" id="Ele-Ty-xAK"/>
                         <outlet property="barView" destination="GyN-ob-WFz" id="lVV-s6-cQt"/>
+                        <outlet property="terminalTop" destination="WI3-Ir-VlB" id="mJ3-78-SxD"/>
                         <outlet property="bottomConstraint" destination="TjH-PI-NBO" id="ZSq-o1-EC4"/>
                         <outlet property="controlKey" destination="W9v-cj-FWz" id="c9i-VC-j7f"/>
                         <outlet property="escapeKey" destination="IPm-l0-f25" id="QBn-lt-GPd"/>
@@ -56,6 +57,7 @@
                         <outlet property="pasteButton" destination="hmm-tv-z35" id="mgi-xs-C8r"/>
                         <outlet property="settingsBadge" destination="QyP-z0-o0M" id="B0a-GT-d21"/>
                         <outlet property="tabKey" destination="cJt-oG-BnW" id="YaE-o4-lKm"/>
+                        <outlet property="terminalTrailing" destination="rki-R2-KeY" id="Qc4-jR-63u"/>
                         <outlet property="termView" destination="FQi-r8-odu" id="QIa-yI-fmG"/>
                         <outletCollection property="barButtons" destination="cJt-oG-BnW" id="Yjx-uz-RbI"/>
                         <outletCollection property="barButtons" destination="W9v-cj-FWz" id="OFf-FH-2Xy"/>

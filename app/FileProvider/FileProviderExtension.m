@@ -172,7 +172,7 @@
 // FIXME: not dry enough
 // It's ok to use _mount in these because in each case the caller has already invoked itemForIdentifier:error: at least once
 - (BOOL)doCreateDirectoryAt:(NSString *)path inode:(ino_t *)inode error:(NSError **)error {
-    NSURL *url = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:_mount.source]] URLByAppendingPathComponent:path];
+    NSURL *url = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:_mount.source]] URLByAppendingPathComponent:[NSString stringWithUTF8String:fake_host_path(_mount.db.escape_case, path.fileSystemRepresentation)]];
     db_begin_write(&_mount.db);
     if (![NSFileManager.defaultManager createDirectoryAtURL:url
                                 withIntermediateDirectories:NO
@@ -197,7 +197,7 @@
 }
 
 - (BOOL)doCreateFileAt:(NSString *)path importFrom:(NSURL *)importURL inode:(ino_t *)inode error:(NSError **)error {
-    NSURL *url = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:_mount.source]] URLByAppendingPathComponent:path];
+    NSURL *url = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:_mount.source]] URLByAppendingPathComponent:[NSString stringWithUTF8String:fake_host_path(_mount.db.escape_case, path.fileSystemRepresentation)]];
     db_begin_write(&_mount.db);
     if (![NSFileManager.defaultManager copyItemAtURL:importURL
                                                toURL:url
@@ -291,11 +291,17 @@
     assert([path hasPrefix:@"/"]);
     if ([path hasSuffix:@"/"])
         path = [path substringToIndex:path.length - 1];
+    if (_mount.db.escape_case) {
+        char decoded[PATH_MAX];
+        if (![path getFileSystemRepresentation:decoded maxLength:sizeof(decoded)]) return nil;
+        fake_decode(decoded);
+        return [NSString stringWithUTF8String:decoded];
+    }
     return path;
 }
 
 - (BOOL)doDelete:(NSString *)path itemIdentifier:(NSFileProviderItemIdentifier)identifier error:(NSError **)error {
-    NSURL *url = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:_mount.source]] URLByAppendingPathComponent:path];
+    NSURL *url = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:_mount.source]] URLByAppendingPathComponent:[NSString stringWithUTF8String:fake_host_path(_mount.db.escape_case, path.fileSystemRepresentation)]];
     NSDirectoryEnumerator<NSURL *> *enumerator = [NSFileManager.defaultManager enumeratorAtURL:url
                                                                     includingPropertiesForKeys:nil
                                                                                        options:NSDirectoryEnumerationSkipsSubdirectoryDescendants
@@ -306,9 +312,9 @@
     }
     db_begin_write(&_mount.db);
     path_unlink(&_mount.db, path.fileSystemRepresentation);
-    int err = unlinkat(_mount.root_fd, fix_path(path.fileSystemRepresentation), 0);
+    int err = unlinkat(_mount.root_fd, fake_host_path(_mount.db.escape_case, path.fileSystemRepresentation), 0);
     if (err < 0)
-        err = unlinkat(_mount.root_fd, fix_path(path.fileSystemRepresentation), AT_REMOVEDIR);
+        err = unlinkat(_mount.root_fd, fake_host_path(_mount.db.escape_case, path.fileSystemRepresentation), AT_REMOVEDIR);
     if (err < 0) {
         db_rollback(&_mount.db);
         *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
@@ -334,7 +340,7 @@
 - (BOOL)doRename:(NSString *)src to:(NSString *)dst itemIdentifier:(NSFileProviderItemIdentifier)identifier error:(NSError **)error {
     db_begin_write(&_mount.db);
     path_rename(&_mount.db, src.fileSystemRepresentation, dst.fileSystemRepresentation);
-    int err = renameat(_mount.root_fd, fix_path(src.fileSystemRepresentation), _mount.root_fd, fix_path(dst.fileSystemRepresentation));
+    int err = renameat(_mount.root_fd, fake_host_path(_mount.db.escape_case, src.fileSystemRepresentation), _mount.root_fd, fake_host_path(_mount.db.escape_case, dst.fileSystemRepresentation));
     if (err < 0) {
         db_rollback(&_mount.db);
         *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];

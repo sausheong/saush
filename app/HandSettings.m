@@ -51,6 +51,15 @@ static void showError(UIViewController *controller, NSString *message) {
     [controller presentViewController:alert animated:YES completion:nil];
 }
 
+NSString *SaushHandEndpoint(void) {
+    NSData *data;
+    if (readSettings(&data) != errSecSuccess || !data) return @"Hand provider configuration";
+    NSDictionary *settings = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSURLComponents *url = [NSURLComponents componentsWithString:settings[@"url"]];
+    url.user = nil; url.password = nil; url.query = nil; url.fragment = nil;
+    return url.string ?: @"Hand provider configuration";
+}
+
 void PresentHandSettings(UIViewController *controller) {
     NSData *data;
     OSStatus status = readSettings(&data);
@@ -106,7 +115,7 @@ void PresentHandSettings(UIViewController *controller) {
 static int bundledSettings(char **buffer, size_t *size) {
     struct fd *exe = current->mm->exefile;
     struct stat actual, bundled;
-    NSURL *url = [NSBundle.mainBundle URLForResource:@"hand-linux-386" withExtension:nil subdirectory:@"Hand"];
+    NSURL *url = [NSBundle.mainBundle URLForResource:@"hand-linux-arm64" withExtension:nil subdirectory:@"Hand"];
     if (!exe || exe->ops != &realfs_fdops || !url || fstat(exe->real_fd, &actual) ||
         stat(url.fileSystemRepresentation, &bundled) || actual.st_dev != bundled.st_dev ||
         actual.st_ino != bundled.st_ino)

@@ -3,7 +3,7 @@ set -eu
 usage() {
     echo 'saush-sftp put HOST [REMOTE-DIRECTORY]   Pick a file to upload'
     echo 'saush-sftp get HOST REMOTE-FILE          Download and open the iOS share sheet'
-    echo 'sftp HOST                                Interactive transfer from Alpine'
+    echo 'sftp HOST                                Interactive transfer from the local shell'
 }
 case ${1:-} in
     -h|--help) usage; exit 0 ;;

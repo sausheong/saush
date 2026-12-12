@@ -28,6 +28,9 @@ typedef struct linux_tty *tty_t;
 }
 
 @property BOOL loaded;
+@property NSString *programStatus;
+@property BOOL handControls;
+@property BOOL handScrolled;
 @property (nonatomic) tty_t tty;
 // lock with dataLock for !linux and @synchronized(self) for linux
 @property (nonatomic) NSMutableData *pendingData;
@@ -147,7 +150,16 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     } else if ([message.name isEqualToString:@"resize"]) {
         [self syncWindowSize];
     } else if ([message.name isEqualToString:@"propUpdate"]) {
-        [self setValue:message.body[1] forKey:message.body[0]];
+        NSString *key = message.body[0];
+        if ([key isEqual:@"handControls"] || [key isEqual:@"handScrolled"]) {
+            [self setValue:message.body[1] forKey:key];
+            [NSNotificationCenter.defaultCenter postNotificationName:@"SaushProgramStatus" object:self];
+        } else if ([key isEqual:@"programStatus"]) {
+            NSString *value = message.body[1];
+            self.programStatus = [value length] ? value : nil;
+            [NSNotificationCenter.defaultCenter postNotificationName:@"SaushProgramStatus" object:self];
+        } else if ([key isEqual:@"applicationCursor"] || [key isEqual:@"applicationMouseScrolling"])
+            [self setValue:message.body[1] forKey:key];
     }
 }
 
