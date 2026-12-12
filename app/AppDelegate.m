@@ -12,7 +12,6 @@
 #import "AboutViewController.h"
 #import "AppDelegate.h"
 #import "AppGroup.h"
-#import "CurrentRoot.h"
 #import "HandSettings.h"
 #import "ExceptionExfiltrator.h"
 #import "iOSFS.h"
@@ -96,7 +95,6 @@ void ReportPanic(const char *message) {
 #endif
 
 static int bootError;
-static NSString *const kSkipStartupMessage = @"Skip Startup Message";
 
 @implementation AppDelegate
 
@@ -122,8 +120,7 @@ static NSString *const kSkipStartupMessage = @"Skip Startup Message";
     if (err < 0)
         return err;
 
-    FsInitialize();
-    if (FsIsDebian() && generic_accessat(AT_PWD, "/usr/local/bin/saush-login", X_OK) == 0) {
+    if (generic_accessat(AT_PWD, "/usr/local/bin/saush-login", X_OK) == 0) {
         // Register after preferences initialize so explicit launch overrides win.
         (void) UserPreferences.shared;
         [NSUserDefaults.standardUserDefaults registerDefaults:@{
@@ -246,28 +243,6 @@ void SyncHostname(void) {
 
 + (int)bootError {
     return bootError;
-}
-
-+ (void)maybePresentStartupMessageOnViewController:(UIViewController *)vc {
-    if ([NSUserDefaults.standardUserDefaults integerForKey:kSkipStartupMessage] >= 1)
-        return;
-    if (FsIsDebian())
-        return;
-    if (!FsIsManaged()) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Install Saush’s built-in APK?"
-                                                                       message:@"Saush now includes the APK package manager, but it must be manually activated."
-                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Show me how"
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction * _Nonnull action) {
-            [UIApplication openURL:@"https://go.ish.app/get-apk"];
-        }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Don't show again"
-                                                  style:UIAlertActionStyleDefault
-                                                handler:nil]];
-        [vc presentViewController:alert animated:YES completion:nil];
-    }
-    [NSUserDefaults.standardUserDefaults setInteger:1 forKey:kSkipStartupMessage];
 }
 
 - (BOOL)application:(UIApplication *)application willFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey,id> *)launchOptions {

@@ -1,0 +1,6 @@
+debian
+arm64
+apt
+bash
+ssh
+sftp

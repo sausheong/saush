@@ -64,7 +64,7 @@ static NSString *kDefaultRoot = @"Default Root";
                 return self;
             }
             if (legacy) {
-                // A saved Alpine launch command may reference ash or another x86 binary.
+                // Saved commands may refer to executables from the old filesystem.
                 NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
                 NSDictionary *saved = [prefs persistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
                 for (NSString *key in @[kPreferenceBootCommandKey, kPreferenceLaunchCommandKey]) {

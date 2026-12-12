@@ -25,9 +25,9 @@ apt install python3
 
 ### Upgrading from an earlier Saush installation
 
-When you upgrade from 32-bit Alpine, Saush creates a new Debian filesystem and copies regular files, directories and symbolic links from the active home directory (`/root`), including SSH keys, configuration and projects. Debian keeps its own login files where names overlap. Saush resets custom boot and launch commands so Bash can start. The old filesystem remains available in Settings for browsing and export. Back up important files before upgrading, especially if you have a large home directory.
+When you upgrade from a 32-bit release, Saush creates a new Debian filesystem and copies regular files, directories and symbolic links from the active home directory (`/root`), including SSH keys, configuration and projects. Debian keeps its own login files where names overlap. Saush resets custom boot and launch commands so Bash can start. The old filesystem remains available in Settings for browsing and export. Back up important files before upgrading, especially if you have a large home directory.
 
-Reinstall local packages with APT. The ARM64 emulator cannot run old x86 programs or boot the previous Alpine filesystem. Files outside `/root` stay in the old filesystem.
+Reinstall local packages with APT. The ARM64 emulator cannot run old x86 programs or boot a 32-bit filesystem. Files outside `/root` stay in the old filesystem.
 
 ## Connect to a server
 

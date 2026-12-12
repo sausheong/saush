@@ -3,12 +3,13 @@ cd "$(dirname "$0")"
 cd ../../
 mkdir -p e2e_out
 
-FS=./e2e_out/testfs
+FS=./e2e_out/debian-arm64
 VERBOSE=false
 YES_MODE=false
 TEST_PATTERN=""
+DEFAULT_FS=true
 SUMMARY_LOG=./e2e_out/summary.txt
-ALPINE_IMAGE="https://dl-cdn.alpinelinux.org/alpine/v3.11/releases/x86/alpine-minirootfs-3.11.2-x86.tar.gz"
+DEBIAN_IMAGE=build/debian/root.tar.gz
 rm -f "$SUMMARY_LOG"
 
 while getopts "hvyf:e:" OPTION; do
@@ -19,8 +20,10 @@ while getopts "hvyf:e:" OPTION; do
         f)
             if [ -d "$OPTARG" ]; then
                 FS="$OPTARG"
+                DEFAULT_FS=false
             else
-                echo "No such directory $OPTARG"
+                echo "No such directory $OPTARG" >&2
+                exit 1
             fi
             ;;
         e)
@@ -30,25 +33,33 @@ while getopts "hvyf:e:" OPTION; do
             YES_MODE=true
             ;;
         h)
-            echo "iSH E2E Testing"
+            echo "Saush E2E Testing"
             echo "==============="
             echo "Automates e2e tests defined in tests/e2e."
             echo ""
             echo "  -h        Display help text."
             echo "  -v        Verbosely show test output as it is received."
-            echo "  -f fs     Use \"fs\" as the -f option for iSH. Default \"alpine\"."
+            echo "  -f fs     Use a prepared filesystem. Default is the bundled Debian ARM64 image."
             echo "  -e pat    Use pattern \"pat\" to pattern match tests to run."
             echo "            Syntax is same as grep -E for local system."
             echo "  -y        Accept creation of test file system if it does not exist"
             echo ""
-            echo "Example: Run the \"hello\" test in the alpine2 fake file system."
-            echo "$ bash e2e.bash -f alpine2 -e ^hello$"
+            echo "The bundled image runs offline Debian and shell tests."
+            echo "Use -f with a matching ISH_BUILD_DIR and toolchain for compiler or x86 tests."
             exit 0
             ;;
     esac
 done
 
-BUILD_DIR=${ISH_BUILD_DIR:-./build}
+BUILD_DIR=${ISH_BUILD_DIR:-./build/debian/host}
+if [ "$DEFAULT_FS" = true ]; then
+    TEST_PATTERN=${TEST_PATTERN:-'^(debian|shell)$'}
+    if [ ! -f "$DEBIAN_IMAGE" ] || [ ! -x "$BUILD_DIR/ish" ] || [ ! -x "$BUILD_DIR/tools/fakefsify" ]; then
+        python3 tools/debian/build.py || exit 1
+    fi
+elif [ -z "$TEST_PATTERN" ]; then
+    TEST_PATTERN="^(fpu|hello|qemu|shell|sse2)$"
+fi
 ish() {
     "$BUILD_DIR/ish" -f "$FS" "$@"
 }
@@ -63,22 +74,15 @@ if [ ! -d "$FS" ]; then
             break;
         done
     fi
-    echo install? $INSTALL
     case "$INSTALL" in
         Yes)
             echo
             echo "### Setting up test file system..."
-            echo "###### Downloading Alpine"
-            curl -fL "$ALPINE_IMAGE" -o e2e_out/alpine.tar.gz || exit 1
-            echo "###### Unpacking Alpine"
             final_fs=$FS
             staging_dir=$(mktemp -d "${FS}.XXXXXX") || exit 1
             trap 'rm -rf "$staging_dir"' EXIT
             FS=$staging_dir/root
-            "$BUILD_DIR/tools/fakefsify" e2e_out/alpine.tar.gz "$FS" || exit 1
-            echo "###### Configuring iSH and installing base libraries"
-            grep -E "^nameserver" /etc/resolv.conf | head -1 | ish /bin/sed -n "w /etc/resolv.conf" || exit 1
-            ish /bin/sh -c "apk update && apk add build-base python2 python3" || exit 1
+            "$BUILD_DIR/tools/fakefsify" "$DEBIAN_IMAGE" "$FS" || exit 1
             mv "$FS" "$final_fs" || exit 1
             FS=$final_fs
             ;;
@@ -94,7 +98,7 @@ test_setup() {
     ish /bin/mkdir -p /tmp/e2e/$1
     rm -rf ./e2e_out/$1
     mkdir -p ./e2e_out/$1
-    tar -cf - -C tests/e2e $1 | ish /bin/tar xf - -C /tmp/e2e
+    COPYFILE_DISABLE=1 tar --format=ustar -cf - -C tests/e2e $1 | ish /bin/tar xf - -C /tmp/e2e
 }
 
 test_teardown() {
@@ -105,9 +109,9 @@ test_teardown() {
 run_test() {
     ACTUAL_LOG="e2e_out/$1/actual.txt"
     if [ "$VERBOSE" = "true" ]; then
-        ish /usr/bin/env sh -c "source /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" | tee "$ACTUAL_LOG"
+        ish /usr/bin/env sh -c ". /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" | tee "$ACTUAL_LOG"
     else
-        ish /usr/bin/env sh -c "source /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" > "$ACTUAL_LOG"
+        ish /usr/bin/env sh -c ". /etc/profile && cd /tmp/e2e/$1 && sh test.sh" 2>&1 | tee -a "$SUMMARY_LOG" > "$ACTUAL_LOG"
     fi
 }
 

@@ -48,21 +48,6 @@ index 4190a92..fcf9866 100644
  	m.SetMarkdownStyle(markdownStyle)
  	m.SetBanner(versionString(), model, workspace)
  	m.SetMCPStatus(rt.MCPStatus())
-diff --git a/internal/agentio/spec.go b/internal/agentio/spec.go
-index 76f6a49..26b74e6 100644
---- a/internal/agentio/spec.go
-+++ b/internal/agentio/spec.go
-@@ -6,7 +6,9 @@ import (
- )
- 
- // baseSystemPrompt is Hand's fixed identity prompt.
--const baseSystemPrompt = `You are Hand, a terminal-based coding assistant. You can read, write, and edit files in the current workspace, run shell commands, and fetch or search the web. Track multi-step work with the todo tool. Be direct and concise: prefer making the requested change over describing what you would do.`
-+const baseSystemPrompt = `You are Hand, a terminal-based coding assistant. You can read, write, and edit files in the current workspace, run shell commands, and fetch or search the web. Track multi-step work with the todo tool. Be direct and concise: prefer making the requested change over describing what you would do.
-+
-+This Hand build runs inside Saush on iOS, in a 64-bit ARM64 Linux guest. For environment questions, use short read-only shell commands such as uname -m, cat /etc/os-release, and command -v. The file tools are scoped to the project. Use apt for Debian arm64 or apk for Alpine aarch64 according to the installed release and keep builds modest for the emulated device. Commands run locally unless the user requests work on a specific remote host. Saush includes OpenSSH; use existing host aliases and preserve host-key verification. Interactive login prompts, file pickers, and the share sheet belong in the user’s terminal. saush-sftp put HOST [REMOTE-DIRECTORY] uploads from Files; saush-sftp get HOST REMOTE-FILE downloads to Share or Save to Files.`
- 
- // SystemPrompt is baseSystemPrompt's fallback form for callers/tests that
- // reference the fixed identity text directly; BuildSystemPrompt is what
 diff --git a/internal/app/provider.go b/internal/app/provider.go
 index 772b481..098199a 100644
 --- a/internal/app/provider.go

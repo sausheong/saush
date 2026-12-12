@@ -16,7 +16,6 @@
 #import "ArrowBarButton.h"
 #import "UserPreferences.h"
 #import "AboutViewController.h"
-#import "CurrentRoot.h"
 #import "NSObject+SaneKVO.h"
 #import "LinuxInterop.h"
 #include "kernel/init.h"
@@ -572,7 +571,6 @@
 @property (weak, nonatomic) IBOutlet NSLayoutConstraint *barTrailing;
 @property (weak, nonatomic) IBOutlet NSLayoutConstraint *barButtonWidth;
 @property (weak, nonatomic) IBOutlet NSLayoutConstraint *barHeight;
-@property (weak, nonatomic) IBOutlet UIView *settingsBadge;
 
 @property (weak, nonatomic) IBOutlet UIButton *infoButton;
 @property (weak, nonatomic) IBOutlet UIButton *pasteButton;
@@ -638,11 +636,6 @@
                selector:@selector(keyboardDidSomething:)
                    name:UIKeyboardDidChangeFrameNotification
                  object:nil];
-    [center addObserver:self
-               selector:@selector(_updateBadge)
-                   name:FsUpdatedNotification
-                 object:nil];
-
 
 #if !ISH_LINUX
     self.tabStrip = [UIScrollView new];
@@ -760,7 +753,6 @@
             [self _updateStyleFromPreferences:YES];
         });
     }];
-    [self _updateBadge];
 }
 
 - (void)awakeFromNib {
@@ -776,11 +768,6 @@
                                                name:KernelPanicNotification
                                              object:nil];
 #endif
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    [AppDelegate maybePresentStartupMessageOnViewController:self];
-    [super viewDidAppear:animated];
 }
 
 - (void)startNewSession {
@@ -967,10 +954,6 @@
 }
 - (void)_updateStyleAnimated {
     [self _updateStyleFromPreferences:YES];
-}
-
-- (void)_updateBadge {
-    self.settingsBadge.hidden = !FsNeedsRepositoryUpdate();
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {

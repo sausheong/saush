@@ -340,10 +340,8 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
         // For MAP_SHARED writable mappings, use a direct file-backed mmap.
         // The host kernel handles beyond-EOF correctly: writes within the
         // file are flushed on munmap, and the zero-filled region between
-        // file end and page boundary is discarded. This is what apk needs
-        // for its posix_fallocate + mmap(MAP_SHARED) extraction pattern.
-        // We must NOT extend the file via ftruncate, because apk doesn't
-        // truncate it back, leaving trailing null bytes that corrupt files.
+        // file end and page boundary is discarded. Extending the file to
+        // a page boundary here would leave unwanted trailing zero bytes.
         if ((mmap_flags & MAP_SHARED) && (mmap_prot & PROT_WRITE)) {
             char *memory = mmap(NULL, map_size,
                     mmap_prot, mmap_flags, fd->real_fd, real_offset);
